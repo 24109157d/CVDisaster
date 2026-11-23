@@ -47,6 +47,37 @@ def real_inputs(cases, settings, variant, index=0):
     return result, int(target['label'])
 
 
+def compare_updates(model, initial, reference, candidate):
+    indices = {variable.ref(): index for index, variable in enumerate(model.weights)}
+    records = {}
+    for layer in model.layers:
+        if not layer.trainable_variables:
+            continue
+        squared_error, squared_update, squared_roundoff = 0.0, 0.0, 0.0
+        for variable in layer.trainable_variables:
+            index = indices[variable.ref()]
+            original = initial[index].astype(np.float64)
+            first = reference[index].astype(np.float64) - original
+            second = candidate[index].astype(np.float64) - original
+            squared_error += float(np.square(first - second).sum())
+            squared_update += float(np.square(first).sum())
+            squared_roundoff += float(np.square(
+                np.spacing(np.abs(initial[index])).astype(np.float64)).sum())
+        error = math.sqrt(squared_error)
+        update = math.sqrt(squared_update)
+        roundoff = 8 * math.sqrt(squared_roundoff)
+        tolerance = 0.01 * update + roundoff
+        records[layer.name] = {'update_l2': update, 'difference_l2': error,
+                               'relative_l2': error / update if update else None,
+                               'float32_roundoff_l2': roundoff, 'allowed_l2': tolerance}
+        print('SGD_UPDATE_COMPARISON', layer.name, records[layer.name], flush=True)
+    failures = {name: record for name, record in records.items()
+                if record['difference_l2'] > record['allowed_l2']}
+    if failures:
+        raise ValueError(f'microbatch SGD 更新超出数值误差范围: {failures}')
+    return records
+
+
 def main():
     parser = argparse.ArgumentParser(description='真实 CVIAN 图片及 ImageNet 权重的模型验证')
     parser.add_argument('--cases', type=Path, required=True)
@@ -207,6 +238,8 @@ def main():
         layer.rate = 0.0
     benchmark = {}
     reference = None
+    initial_update_weights = model.get_weights()
+    update_comparison = None
     for microbatch in (1, 2):
         callback.checkpoint.restore(str(checkpoint_path)).assert_consumed()
         model.microbatch = microbatch
@@ -215,9 +248,6 @@ def main():
         updated = model.get_weights()
         if reference is None:
             reference = updated
-        else:
-            for first, second in zip(reference, updated):
-                np.testing.assert_allclose(first, second, rtol=1e-5, atol=1e-6)
         durations = []
         for _ in range(3):
             started = time.monotonic()
@@ -226,18 +256,21 @@ def main():
         benchmark[str(microbatch)] = {'batch_size': settings['batch_size'],
                                      'median_step_seconds': float(np.median(durations))}
         print('MICROBATCH_BENCHMARK', microbatch, benchmark[str(microbatch)], flush=True)
+        if microbatch == 2:
+            update_comparison = compare_updates(model, initial_update_weights, reference, updated)
     callback.checkpoint.restore(str(checkpoint_path)).assert_consumed()
     model.microbatch = settings['microbatch_per_replica']
     for layer, rate in dropout_rates:
         layer.rate = rate
     model.train_function = None
     assert parameter_fingerprint(model) == before_evaluation
-    checks.append('real_microbatch_sgd_equivalence')
+    checks.append('real_microbatch_sgd_numerical_agreement')
     write_json(output / 'verification.json', {'variant': args.variant, 'checks': checks,
                'image_shapes': {'ground': settings['ground_shape'], 'satellite': settings['satellite_shape']},
                'training_metrics': {key: float(value) for key, value in training_metrics.items()},
                'training_batch_size': len(actual), 'steady_step_seconds': step_seconds,
                'microbatch_benchmark': benchmark,
+               'sgd_update_comparison': update_comparison,
                'elapsed_seconds': time.monotonic() - verification_started,
                'parameters': model.count_params(), 'pretrained_sha256': settings['initial_sha256'],
                'tensorflow': tf.__version__, 'gpus': args.gpus})

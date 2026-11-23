@@ -28,7 +28,7 @@ Base 汇总当前街景和双尺度卫星的特征。两个 256 维向量分别�
 ## 训练参数
 
 - SGD，momentum=0；学习率 0.01，从 0.001 预热 10 个 optimizer steps，随后使用以 200 epochs 为总目标的 cosine 调度。
-- 有效 batch size 为 12，每个设备使用 microbatch=2 累计梯度，最后一个 batch 保留全部样本，损失按实际样本数量加权。真实模型检查比较 microbatch=1 与 2 的 SGD 更新，并计时；比较更新时关闭 Dropout，正式训练保留 Dropout=0.2。
+- 有效 batch size 为 12，每个设备使用 microbatch=2 累计梯度，最后一个 batch 保留全部样本，损失按实际样本数量加权。真实模型检查比较 microbatch=1 与 2 的 SGD 更新，并计时；比较更新时关闭 Dropout，正式训练保留 Dropout=0.2。每个参数组记录更新量 L2、差值 L2 和 float32 舍入范围，允许误差为更新量 L2 的 1% 加上初始参数八个 ULP 的 L2 范围；超出范围即终止作业。
 - 独立验证最多执行 200 epochs；验证 accuracy 连续 20 个 epochs 没有提高时结束选择。学习率调度仍以 200 epochs 为总目标。完整训练集合重训使用选定 epoch 数。
 - 数据读取使用 8 个并行任务，预取两个 batches。日志每个 epoch 输出一行指标，`timing.json` 保存训练 batches、验证及完整 epoch 耗时。
 - 训练随机种子、外部划分种子与内部验证划分种子均为 626。

@@ -54,6 +54,8 @@ def main():
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--gpus', type=int, choices=(0, 2), default=0)
     args = parser.parse_args()
+    verification_started = time.monotonic()
+    print('VERIFY_START', args.variant, flush=True)
     cases = read_json(args.cases)
     settings = configuration()
     check_manifest_settings(settings, load_manifest(cases['manifest']))
@@ -67,25 +69,28 @@ def main():
     tf.keras.utils.set_random_seed(settings['seed'])
     with strategy.scope():
         functional = build_model(settings, args.variant)
-        model = AccumulatingModel(functional, samples=len(cases['targets']))
+        model = AccumulatingModel(functional, samples=len(cases['targets']),
+                                  microbatch=settings['microbatch_per_replica'])
         compile_model(model, settings, steps=1)
+    print('VERIFY_MODEL_READY', time.monotonic() - verification_started, flush=True)
+    forward = tf.function(lambda values: model(values, training=False), reduce_retracing=True)
     x, label = real_inputs(cases, settings, args.variant)
-    probabilities = model(x, training=False)['final'].numpy()
+    probabilities = forward(x)['final'].numpy()
     assert probabilities.shape == (1, 3)
     np.testing.assert_allclose(probabilities.sum(), 1, atol=1e-6)
     assert np.isfinite(probabilities).all()
     gate = model.get_layer('uncertainty_gate')
-    initial_prediction = model(x, training=False)
+    initial_prediction = forward(x)
     np.testing.assert_allclose(initial_prediction['final'], initial_prediction['base'], atol=1e-7)
     gate.progress.assign(settings['gate_full_epoch'])
-    probabilities = model(x, training=False)['final'].numpy()
+    probabilities = forward(x)['final'].numpy()
     with tf.GradientTape() as tape:
         base_probability = tf.Variable(initial_prediction['base'])
         tape.watch(base_probability)
         routed = gate(base_probability)
     assert tape.gradient(routed, base_probability) is None
     with tf.GradientTape() as tape:
-        active_prediction = model(x, training=False)
+        active_prediction = forward(x)
         active_loss = sum(tf.reduce_mean(tf.keras.losses.sparse_categorical_crossentropy(
             tf.constant([label]), value)) for value in active_prediction.values())
     gradients = tape.gradient(active_loss, model.trainable_variables)
@@ -97,22 +102,20 @@ def main():
         permuted = {**x, 'neighbors': tf.gather(x['neighbors'], order, axis=1),
                     'mask': tf.gather(x['mask'], order, axis=1),
                     'relations': tf.gather(x['relations'], order, axis=1)}
-        np.testing.assert_allclose(model(permuted, training=False)['final'], probabilities, atol=2e-5)
+        np.testing.assert_allclose(forward(permuted)['final'], probabilities, atol=2e-5)
         empty = {**x, 'mask': tf.zeros_like(x['mask'])}
         other = {**empty, 'neighbors': tf.repeat(x['ground'][:, None], settings['neighbors'], axis=1)}
-        np.testing.assert_allclose(model(empty, training=False)['final'],
-                                   model(other, training=False)['final'], atol=1e-6)
-        empty_prediction = model(empty, training=False)
+        np.testing.assert_allclose(forward(empty)['final'], forward(other)['final'], atol=1e-6)
+        empty_prediction = forward(empty)
         np.testing.assert_allclose(empty_prediction['final'], empty_prediction['base'], atol=1e-6)
         checks += ['neighbor_permutation', 'empty_evidence']
         if settings['neighbors'] == 2:
             duplicates = {**x, 'neighbors': tf.repeat(x['neighbors'][:, :1], settings['neighbors'], axis=1),
                           'relations': tf.repeat(x['relations'][:, :1], settings['neighbors'], axis=1)}
             single = {**duplicates, 'mask': tf.constant([[1.0, 0.0]])}
-            np.testing.assert_allclose(model(duplicates, training=False)['final'],
-                                       model(single, training=False)['final'], atol=2e-5)
+            np.testing.assert_allclose(forward(duplicates)['final'], forward(single)['final'], atol=2e-5)
             checks.append('duplicate_evidence_mass')
-    actual_probability = model(x, training=False)['final']
+    actual_probability = forward(x)['final']
     criterion = ClassificationLoss(settings['lambda_ordinal'], settings['ordinal_boundary_weights'])
     observed_loss = float(criterion(tf.constant([label]), actual_probability))
     raw = actual_probability.numpy()[0]
@@ -129,8 +132,10 @@ def main():
                                                           settings['satellite_shape']))[None]}
         fingerprint = parameter_fingerprint(model)
         for condition in (wrong, noisy):
-            result = model(condition, training=False)['final'].numpy()
+            result = forward(condition)['final'].numpy()
             assert np.isfinite(result).all()
+            if not policy(args.variant)['satellite_evidence']:
+                np.testing.assert_allclose(result, actual_probability.numpy(), atol=1e-7)
         assert parameter_fingerprint(model) == fingerprint
         checks.append('satellite_replacement_without_updates')
     before = {name: [v.numpy().copy() for v in model.get_layer(name).weights]
@@ -149,7 +154,13 @@ def main():
                 np.testing.assert_allclose(replicas[0].numpy(), replica.numpy(), rtol=1e-6, atol=1e-7)
         checks.append('mirrored_parameter_updates')
     for name, original in before.items():
-        assert any(not np.array_equal(a, b.numpy()) for a, b in zip(original, model.get_layer(name).weights))
+        changed = any(not np.array_equal(a, b.numpy())
+                      for a, b in zip(original, model.get_layer(name).weights))
+        if name == 'sat' and not policy(args.variant)['satellite_evidence']:
+            assert not changed
+            checks.append('inactive_satellite_no_updates')
+        else:
+            assert changed
     checks.append('real_image_backward_and_branch_updates')
     output = new_directory(args.output)
     config = {'optimizer_steps_per_epoch': 1, 'stop_epoch': 1, 'variant': args.variant,
@@ -170,10 +181,13 @@ def main():
     assert parameter_fingerprint(model) == expected
     checks.append('checkpoint_weights_optimizer_roundtrip')
     before_evaluation = parameter_fingerprint(model)
+    benchmark_batch = None
     for condition in ('paired', 'wrong', 'noise', 'gaussian', 'zero'):
         dataset, rows = make_dataset(cases['manifest'], 'validation', settings, args.variant,
                                      settings['batch_size'], condition=condition)
         batch, labels = next(iter(dataset))
+        if condition == 'paired':
+            benchmark_batch = (batch, labels)
         assert set(batch) == set(model.input)
         assert set(labels) == set(model.output)
         np.testing.assert_array_equal(labels['final'], [int(row['label']) for row in rows[:settings['batch_size']]])
@@ -184,10 +198,47 @@ def main():
             np.testing.assert_allclose(probabilities.sum(axis=1), 1.0, atol=1e-5)
     assert parameter_fingerprint(model) == before_evaluation
     checks.append('real_dataloader_all_satellite_conditions')
+    print('VERIFY_FUNCTIONAL_CHECKS_DONE', time.monotonic() - verification_started, flush=True)
+    pointer = read_json(output / 'latest' / 'current.json')
+    checkpoint_path = output / 'latest' / pointer['directory'] / 'checkpoint'
+    dropout_rates = [(layer, layer.rate) for layer in model.submodules
+                     if isinstance(layer, tf.keras.layers.Dropout)]
+    for layer, _ in dropout_rates:
+        layer.rate = 0.0
+    benchmark = {}
+    reference = None
+    for microbatch in (1, 2):
+        callback.checkpoint.restore(str(checkpoint_path)).assert_consumed()
+        model.microbatch = microbatch
+        model.train_function = None
+        model.train_on_batch(*benchmark_batch)
+        updated = model.get_weights()
+        if reference is None:
+            reference = updated
+        else:
+            for first, second in zip(reference, updated):
+                np.testing.assert_allclose(first, second, rtol=1e-5, atol=1e-6)
+        durations = []
+        for _ in range(3):
+            started = time.monotonic()
+            model.train_on_batch(*benchmark_batch)
+            durations.append(time.monotonic() - started)
+        benchmark[str(microbatch)] = {'batch_size': settings['batch_size'],
+                                     'median_step_seconds': float(np.median(durations))}
+        print('MICROBATCH_BENCHMARK', microbatch, benchmark[str(microbatch)], flush=True)
+    callback.checkpoint.restore(str(checkpoint_path)).assert_consumed()
+    model.microbatch = settings['microbatch_per_replica']
+    for layer, rate in dropout_rates:
+        layer.rate = rate
+    model.train_function = None
+    assert parameter_fingerprint(model) == before_evaluation
+    checks.append('real_microbatch_sgd_equivalence')
     write_json(output / 'verification.json', {'variant': args.variant, 'checks': checks,
                'image_shapes': {'ground': settings['ground_shape'], 'satellite': settings['satellite_shape']},
                'training_metrics': {key: float(value) for key, value in training_metrics.items()},
                'training_batch_size': len(actual), 'steady_step_seconds': step_seconds,
+               'microbatch_benchmark': benchmark,
+               'elapsed_seconds': time.monotonic() - verification_started,
                'parameters': model.count_params(), 'pretrained_sha256': settings['initial_sha256'],
                'tensorflow': tf.__version__, 'gpus': args.gpus})
     print('REAL_MODEL_VERIFIED', args.variant, checks, flush=True)

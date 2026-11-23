@@ -103,9 +103,12 @@ def main():
         geo_wrong = np.asarray([geo_paths[item['sample_id']] != item['satellite'] for item in target_rows])
     conditions = [('paired', 42), ('zero', 42)]
     conditions += [(name, seed) for name in ('wrong', 'noise', 'gaussian') for seed in range(42, 47)]
+    if not policy(run['variant'])['satellite_evidence']:
+        conditions = [('paired', 42)]
     if geo_paths is not None:
         conditions.append(('geo', 42))
     records, summary = [], {}
+    paired_probability = None
     started = time.monotonic()
     for condition, seed in conditions:
         dataset, rows = make_dataset(args.manifest, 'test', settings, run['variant'],
@@ -118,6 +121,15 @@ def main():
         np.testing.assert_array_equal(labels, expected_labels)
         key = f'{condition}_{seed}'
         summary[key] = metrics(labels, probabilities)
+        if condition == 'paired':
+            paired_probability = probabilities.copy()
+        if paired_probability is None:
+            raise ValueError('卫星替换评价必须从正确配对开始')
+        summary[key]['satellite_input_diagnostic'] = {
+            'changed_predictions': int(np.count_nonzero(
+                probabilities.argmax(axis=1) != paired_probability.argmax(axis=1))),
+            'maximum_probability_change': float(np.max(np.abs(probabilities - paired_probability))),
+            'mean_probability_change': float(np.mean(np.abs(probabilities - paired_probability)))}
         summary[key]['base'] = metrics(labels, base_probabilities)
         summary[key]['neighbor_net_benefit'] = net_benefit(
             base_probabilities.argmax(axis=1) == labels, probabilities.argmax(axis=1) == labels)

@@ -175,7 +175,7 @@ def paired_group_comparison(left, right, group_column, repetitions=10000, seed=4
 
 
 def primary_comparisons(runs):
-    if set(runs) != {'full'} or not runs['full']:
+    if 'full' not in runs or set(runs) - {'full', 'no_satellite'} or not runs['full']:
         raise ValueError('当前实验需要 ConvNeXt-Tiny 新融合模型的预测')
     comparisons = [{'name': 'neighbor_net_benefit', 'family': 'neighbor',
                     'left': {'files': runs['full'], 'condition': 'paired'},
@@ -185,6 +185,12 @@ def primary_comparisons(runs):
         comparisons.append({'name': f'{condition}_gap', 'family': 'satellite_replacement',
                             'left': {'files': runs['full'], 'condition': 'paired'},
                             'right': {'files': runs['full'], 'condition': condition}})
+    if 'no_satellite' in runs:
+        if not runs['no_satellite']:
+            raise ValueError('无卫星消融需要完成训练及评价')
+        comparisons.append({'name': 'trained_satellite_contribution', 'family': 'satellite_ablation',
+                            'left': {'files': runs['full'], 'condition': 'paired'},
+                            'right': {'files': runs['no_satellite'], 'condition': 'paired'}})
     return comparisons
 
 

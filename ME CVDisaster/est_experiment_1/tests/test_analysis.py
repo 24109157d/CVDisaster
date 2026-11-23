@@ -114,3 +114,15 @@ def test_prediction_column_and_single_model_comparisons(tmp_path):
         'paired', 'wrong', 'noise', 'gaussian', 'zero'}
     with pytest.raises(ValueError):
         primary_comparisons({})
+
+
+def test_trained_satellite_comparison_real_predictions(tmp_path):
+    path = normalized_predictions(tmp_path)
+    comparisons = primary_comparisons({'full': [str(path)], 'no_satellite': [str(path)]})
+    ablation = next(item for item in comparisons if item['name'] == 'trained_satellite_contribution')
+    left = load_predictions(ablation['left']['files'], ablation['left']['condition'], 'all')
+    right = load_predictions(ablation['right']['files'], ablation['right']['condition'], 'all')
+    result = paired_group_comparison(left, right, 'sequence', repetitions=100)
+    assert result['gain_pp'] == 0
+    assert result['ci95_pp'] == [0, 0]
+    assert result['p_value'] == 1

@@ -26,23 +26,24 @@ def main():
     check_manifest_settings(settings, load_manifest(args.manifest))
     output = new_directory(args.output)
     seed = settings['seed']
-    variant = 'full'
-    directory = new_directory(output / variant / str(seed))
-    config = directory / 'config.json'
-    write_json(config, settings)
-    selected = directory / 'select'
-    execute('train.py', '--config', config, '--manifest', args.manifest, '--output', selected,
-            '--variant', variant, '--seed', seed, '--stage', 'select', '--gpus', args.gpus)
-    refit = directory / 'refit'
-    execute('train.py', '--config', config, '--manifest', args.manifest, '--output', refit,
-            '--variant', variant, '--seed', seed, '--stage', 'refit', '--gpus', args.gpus,
-            '--selection-run', selected)
-    evaluation = directory / 'evaluation'
-    extra = ['--geo-predictions', args.geo_predictions] if args.geo_predictions else []
-    execute('evaluate.py', '--run', refit, '--manifest', args.manifest, '--output', evaluation,
-            '--gpus', args.gpus, *extra)
-    runs = {variant: [str(evaluation / 'predictions.csv')]}
-    write_json(output / 'runs.json', runs)
+    runs = {}
+    for variant in ('full', 'no_satellite'):
+        directory = new_directory(output / variant / str(seed))
+        config = directory / 'config.json'
+        write_json(config, settings)
+        selected = directory / 'select'
+        execute('train.py', '--config', config, '--manifest', args.manifest, '--output', selected,
+                '--variant', variant, '--seed', seed, '--stage', 'select', '--gpus', args.gpus)
+        refit = directory / 'refit'
+        execute('train.py', '--config', config, '--manifest', args.manifest, '--output', refit,
+                '--variant', variant, '--seed', seed, '--stage', 'refit', '--gpus', args.gpus,
+                '--selection-run', selected)
+        evaluation = directory / 'evaluation'
+        extra = ['--geo-predictions', args.geo_predictions] if args.geo_predictions else []
+        execute('evaluate.py', '--run', refit, '--manifest', args.manifest, '--output', evaluation,
+                '--gpus', args.gpus, *extra)
+        runs[variant] = [str(evaluation / 'predictions.csv')]
+        write_json(output / 'runs.json', runs, replace=True)
     specification = output / 'comparisons.json'
     write_json(specification, {'comparisons': primary_comparisons(runs)})
     execute('analysis.py', '--comparisons', specification, '--output', output / 'statistics',

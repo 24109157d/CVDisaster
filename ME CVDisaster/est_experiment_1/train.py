@@ -9,7 +9,7 @@ from common import (ROOT, check_manifest_settings, configuration, environment, l
                     model_fingerprints, read_json, require_compute_node, sha256, write_json)
 from dataset import make_dataset
 from models import VARIANTS, build_model, compile_model
-from training import AccumulatingModel, Checkpoints, configure_devices
+from training import AccumulatingModel, Checkpoints, Timing, configure_devices
 
 
 def main():
@@ -65,27 +65,33 @@ def main():
                   'manifest_sha256': sha256(args.manifest / 'manifest.json'),
                   'model_source_sha256': model_fingerprints(),
                   'random_neighbors': args.random_neighbors, 'selection_source': selection_source,
-                  'gpus': args.gpus, 'microbatch_per_replica': 1}
+                  'gpus': args.gpus, 'microbatch_per_replica': settings['microbatch_per_replica']}
     output = new_directory(args.output)
     write_json(output / 'run_config.json', run_config)
     write_json(output / 'environment.json', environment())
     with strategy.scope():
         functional = build_model(settings, args.variant)
-        model = AccumulatingModel(functional, len(rows), settings['batch_size'])
+        model = AccumulatingModel(functional, len(rows), settings['batch_size'],
+                                  settings['microbatch_per_replica'])
         compile_model(model, settings, steps)
         checkpoint = Checkpoints(model, output, run_config, args.stage == 'select', args.resume_from)
     started = time.monotonic()
-    if checkpoint.completed < stop_epoch:
-        model.fit(training, validation_data=validation, epochs=stop_epoch,
+    callbacks = [tf.keras.callbacks.TerminateOnNaN(), checkpoint, Timing(output),
+                 tf.keras.callbacks.CSVLogger(str(output / 'history.csv'))]
+    selection_finished = (args.stage == 'select' and checkpoint.completed > 0 and
+                          checkpoint.completed - checkpoint.best_epoch >= settings['early_stopping_patience'])
+    if checkpoint.completed < stop_epoch and not selection_finished:
+        model.fit(training, validation_data=validation, epochs=stop_epoch, verbose=2,
                   initial_epoch=checkpoint.completed,
-                  callbacks=[tf.keras.callbacks.TerminateOnNaN(), checkpoint,
-                             tf.keras.callbacks.CSVLogger(str(output / 'history.csv'))])
-    if checkpoint.completed != stop_epoch or not checkpoint.best_file.is_file():
+                  callbacks=callbacks)
+    if ((args.stage == 'refit' and checkpoint.completed != stop_epoch)
+            or not checkpoint.best_file.is_file()):
         raise RuntimeError('训练尚未完成规定轮次或缺少选定权重')
-    if int(model.optimizer.iterations.numpy()) != steps * stop_epoch:
+    if int(model.optimizer.iterations.numpy()) != steps * checkpoint.completed:
         raise ValueError('实际 SGD 更新次数与目标 batch 规则不一致')
     write_json(output / 'training.json', {
         **run_config, 'completed_epochs': checkpoint.completed, 'selected_epoch': checkpoint.best_epoch,
+        'early_stopped': checkpoint.completed < stop_epoch,
         'validation_accuracy': checkpoint.best if args.stage == 'select' else None,
         'selected_sha256': sha256(checkpoint.best_file), 'parameters': model.count_params(),
         'optimizer_steps': int(model.optimizer.iterations.numpy()),

@@ -75,6 +75,10 @@ def configuration(path=ROOT / 'config.json'):
         raise ValueError('当前实验要求 EST seed=626 的 6:4 划分及 seed=626 的内部验证划分')
     if value['epochs'] != 200 or value['batch_size'] != 12:
         raise ValueError('正式比较要求 200 epochs 和有效 batch size 12')
+    if value['microbatch_per_replica'] not in (1, 2, 3, 6) or value['data_parallel_calls'] < 1:
+        raise ValueError('每张 GPU 的 microbatch 或数据读取线程配置无效')
+    if not 1 <= value['early_stopping_patience'] < value['epochs']:
+        raise ValueError('验证停止条件需要正数 patience，并小于训练轮次上限')
     if (value['dimension'] <= 0 or value['heads'] <= 0 or value['attention_dimension'] <= 0
             or value['attention_dimension'] % value['heads'] or value['neighbors'] < 1):
         raise ValueError('特征维度、attention heads 或邻图数量无效')

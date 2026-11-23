@@ -6,13 +6,14 @@ from tensorflow_addons.activations import sparsemax
 from common import sha256
 
 
-VARIANTS = ('full',)
+VARIANTS = ('full', 'no_satellite')
 
 
 def policy(variant):
     if variant not in VARIANTS:
         raise ValueError(f'未知模型: {variant}')
-    return dict(variant=variant, ground=True, satellite=True, neighbors=True, auxiliary=True)
+    return dict(variant=variant, ground=True, satellite=True, neighbors=True, auxiliary=True,
+                satellite_evidence=variant == 'full')
 
 
 class Encoder(tf.keras.layers.Layer):
@@ -161,7 +162,7 @@ def classifier(name):
 
 
 def build_model(settings, variant='full'):
-    policy(variant)
+    p = policy(variant)
     if sha256(settings['initial_weights']) != settings['initial_sha256']:
         raise ValueError('ConvNeXt-Tiny ImageNet 初始权重指纹不一致')
     dimension = settings['dimension']
@@ -192,7 +193,7 @@ def build_model(settings, variant='full'):
     def encode_ground(image):
         feature = ground_position(ground_projection(ground_encoder(image)))
         feature = tf.keras.layers.Reshape((-1, dimension))(feature)
-        return modulation([feature, satellite_tokens])
+        return modulation([feature, satellite_tokens]) if p['satellite_evidence'] else feature
 
     target = encode_ground(inputs['ground'])
     neighbors = []
@@ -205,7 +206,16 @@ def build_model(settings, variant='full'):
     increment = Evidence(dimension, settings['heads'], settings['attention_dimension'],
                          settings['redundancy_threshold'], name='evidence')(
         [target, tf.stack(neighbors, axis=1), inputs['mask'], inputs['relations']])
-    base = tf.keras.layers.GlobalAveragePooling1D()(target)
+    ground_context = tf.keras.layers.LayerNormalization(epsilon=1e-5, name='ground_context_norm')(
+        tf.keras.layers.GlobalAveragePooling1D()(target))
+    if p['satellite_evidence']:
+        satellite_context = tf.keras.layers.LayerNormalization(epsilon=1e-5, name='satellite_context_norm')(
+            tf.keras.layers.GlobalAveragePooling1D()(satellite_tokens))
+    else:
+        satellite_context = tf.zeros_like(ground_context)
+    joint = tf.keras.layers.Concatenate(name='joint_context')(
+        [ground_context, satellite_context, ground_context * satellite_context])
+    base = tf.keras.layers.Dense(dimension, activation='gelu', name='joint_projection')(joint)
     head = classifier('shared_classifier')
     base_prediction = head(base)
     gate = UncertaintyGate(settings, name='uncertainty_gate')(base_prediction)
@@ -215,7 +225,9 @@ def build_model(settings, variant='full'):
     outputs = {'final': tf.keras.layers.Activation('linear', name='final')(final_prediction),
                'base': tf.keras.layers.Activation('linear', name='base')(base_prediction),
                'satellite_aux': tf.keras.layers.Activation('linear', name='satellite_aux')(satellite_prediction)}
-    return tf.keras.Model(inputs, outputs, name='convnext_tiny_mare')
+    model = tf.keras.Model(inputs, outputs, name='convnext_tiny_mare')
+    model.satellite_evidence = p['satellite_evidence']
+    return model
 
 
 class WarmUpCosine(tf.keras.optimizers.schedules.LearningRateSchedule):
@@ -243,6 +255,6 @@ def compile_model(model, settings, steps):
               'base': tf.keras.losses.SparseCategoricalCrossentropy(),
               'satellite_aux': tf.keras.losses.SparseCategoricalCrossentropy()},
         loss_weights={'final': 1.0, 'base': settings['lambda_base'],
-                      'satellite_aux': settings['lambda_satellite']},
+                      'satellite_aux': settings['lambda_satellite'] if model.satellite_evidence else 0.0},
         metrics={'final': [tf.keras.metrics.SparseCategoricalAccuracy(name='accuracy')],
                  'base': [tf.keras.metrics.SparseCategoricalAccuracy(name='accuracy')]})

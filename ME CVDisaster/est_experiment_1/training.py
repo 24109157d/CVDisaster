@@ -2,6 +2,7 @@ import math
 import os
 from pathlib import Path
 import uuid
+import time
 
 import numpy as np
 import tensorflow as tf
@@ -10,10 +11,12 @@ from common import read_json, sha256, write_json
 
 
 class AccumulatingModel(tf.keras.Model):
-    def __init__(self, functional, samples, global_batch=12):
+    def __init__(self, functional, samples, global_batch=12, microbatch=2):
         super().__init__(inputs=functional.input, outputs=functional.output, name=functional.name)
         self.samples = samples
         self.global_batch = global_batch
+        self.microbatch = microbatch
+        self.satellite_evidence = functional.satellite_evidence
 
     def train_step(self, data):
         x, y = data
@@ -26,19 +29,20 @@ class AccumulatingModel(tf.keras.Model):
         tf.debugging.assert_less_equal(global_count, self.global_batch)
 
         def body(index, *accumulated):
-            current_x = {key: value[index:index + 1] for key, value in x.items()}
-            current_y = {key: value[index:index + 1] for key, value in y.items()}
+            end = tf.minimum(index + self.microbatch, local_count)
+            current_x = {key: value[index:end] for key, value in x.items()}
+            current_y = {key: value[index:end] for key, value in y.items()}
             with tf.GradientTape() as tape:
                 prediction = self(current_x, training=True)
                 loss = self.compiled_loss(current_y, prediction, regularization_losses=self.losses)
-                loss *= tf.cast(replicas, loss.dtype) / tf.cast(global_count, loss.dtype)
+                loss *= tf.cast(replicas * (end - index), loss.dtype) / tf.cast(global_count, loss.dtype)
                 tf.debugging.check_numerics(loss, '训练损失出现非有限数值')
             gradients = tape.gradient(loss, self.trainable_variables)
             if any(value is None for value in gradients):
                 missing = [v.name for v, g in zip(self.trainable_variables, gradients) if g is None]
                 raise ValueError(f'可训练参数没有梯度: {missing}')
             self.compiled_metrics.update_state(current_y, prediction)
-            return (index + 1, *[a + g for a, g in zip(accumulated, gradients)])
+            return (end, *[a + g for a, g in zip(accumulated, gradients)])
 
         initial = (tf.constant(0), *[tf.zeros_like(v) for v in self.trainable_variables])
         result = tf.while_loop(lambda index, *values: index < local_count, body, initial,
@@ -112,7 +116,7 @@ class Checkpoints(tf.keras.callbacks.Callback):
         digest = None
         if self.best_file.exists():
             import shutil
-            shutil.copyfile(self.best_file, bundle / 'selected.h5')
+            os.link(self.best_file, bundle / 'selected.h5')
             digest = sha256(bundle / 'selected.h5')
         write_json(bundle / 'state.json', {
             'run_config': self.run_config, 'signature': self.signature,
@@ -122,15 +126,54 @@ class Checkpoints(tf.keras.callbacks.Callback):
             'selected_epoch': self.best_epoch, 'selected_sha256': digest})
         write_json(self.latest / 'current.json', {'directory': bundle.name}, replace=True)
         write_json(self.directory / 'progress.json', {'completed_epochs': self.completed,
-                   'selected_epoch': self.best_epoch, 'logs': {key: float(value) for key, value in logs.items()}},
+                   'selected_epoch': self.best_epoch,
+                   'best_validation_accuracy': self.best if self.selection else None,
+                   'logs': {key: float(value) for key, value in logs.items()}},
                    replace=True)
-        # 每轮仅保留当前完整快照，清理范围限定为本作业 latest 的直接子目录。
-        import shutil
+        retained = self.directory / 'retained_checkpoints'
+        retained.mkdir(exist_ok=True)
         for previous in self.latest.glob('epoch-*'):
             if previous != bundle:
                 if previous.resolve().parent != self.latest.resolve() or not previous.is_dir():
                     raise ValueError('快照清理路径无效')
-                shutil.rmtree(previous)
+                previous.rename(retained / previous.name)
+        if (self.selection and self.completed - self.best_epoch >=
+                self.run_config['settings']['early_stopping_patience']):
+            self.model.stop_training = True
+
+
+class Timing(tf.keras.callbacks.Callback):
+    def __init__(self, directory):
+        super().__init__()
+        self.directory = Path(directory)
+        self.records = []
+
+    def on_epoch_begin(self, epoch, logs=None):
+        self.started = time.monotonic()
+        self.validation_seconds = 0.0
+        self.batch_seconds = []
+
+    def on_train_batch_begin(self, batch, logs=None):
+        self.batch_started = time.monotonic()
+
+    def on_train_batch_end(self, batch, logs=None):
+        self.batch_seconds.append(time.monotonic() - self.batch_started)
+
+    def on_test_begin(self, logs=None):
+        self.validation_started = time.monotonic()
+
+    def on_test_end(self, logs=None):
+        self.validation_seconds = time.monotonic() - self.validation_started
+
+    def on_epoch_end(self, epoch, logs=None):
+        elapsed = time.monotonic() - self.started
+        record = {'epoch': epoch + 1, 'epoch_seconds': elapsed,
+                  'train_batches_seconds': sum(self.batch_seconds),
+                  'validation_seconds': self.validation_seconds,
+                  'median_batch_seconds': float(np.median(self.batch_seconds))}
+        self.records.append(record)
+        write_json(self.directory / 'timing.json', self.records, replace=True)
+        print('EPOCH_TIMING', record, flush=True)
 
 
 def configure_devices(gpus):

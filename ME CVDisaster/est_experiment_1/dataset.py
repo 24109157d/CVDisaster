@@ -123,6 +123,6 @@ def make_dataset(directory, split, settings, variant, batch_size, condition='pai
     dataset = tf.data.Dataset.from_tensor_slices((payload, labels))
     options = tf.data.Options()
     options.experimental_deterministic = True
-    options.threading.private_threadpool_size = 2
-    dataset = dataset.with_options(options).map(decode, num_parallel_calls=2)
-    return dataset.batch(batch_size, drop_remainder=False).prefetch(1), rows
+    options.threading.private_threadpool_size = settings['data_parallel_calls']
+    dataset = dataset.with_options(options).map(decode, num_parallel_calls=settings['data_parallel_calls'])
+    return dataset.batch(batch_size, drop_remainder=False).prefetch(2), rows

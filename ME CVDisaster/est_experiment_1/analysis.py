@@ -174,13 +174,33 @@ def paired_group_comparison(left, right, group_column, repetitions=10000, seed=4
             'macro_f1_ci95': None if contrast else np.quantile(f1_bootstrap, [0.025, 0.975]).tolist()}
 
 
-def primary_comparisons(runs):
+def primary_comparisons(runs, schema='legacy'):
+    if schema not in ('legacy', 'evidence_residual_v2', 'multiscale_satread_v1'):
+        raise ValueError('预测记录的版本无效')
     if 'full' not in runs or set(runs) - {'full', 'no_satellite'} or not runs['full']:
         raise ValueError('当前实验需要 ConvNeXt-Tiny 新融合模型的预测')
+    if schema == 'multiscale_satread_v1':
+        if set(runs) != {'full'}:
+            raise ValueError('当前主实验只接受 full 模型')
+        comparisons = [{'name': 'satellite_residual_net_benefit', 'family': 'satellite_residual',
+            'left': {'files': runs['full'], 'condition': 'paired'},
+            'right': {'files': runs['full'], 'condition': 'paired', 'prediction_column': 'base_prediction'}}]
+        for condition in ('wrong', 'noise', 'gaussian', 'zero'):
+            comparisons.append({'name': f'{condition}_gap', 'family': 'satellite_replacement',
+                'left': {'files': runs['full'], 'condition': 'paired'},
+                'right': {'files': runs['full'], 'condition': condition}})
+        return comparisons
     comparisons = [{'name': 'neighbor_net_benefit', 'family': 'neighbor',
                     'left': {'files': runs['full'], 'condition': 'paired'},
                     'right': {'files': runs['full'], 'condition': 'paired',
-                              'prediction_column': 'base_prediction'}}]
+                              'prediction_column': ('satellite_fused_prediction'
+                                                    if schema == 'evidence_residual_v2' else 'base_prediction')}}]
+    if schema == 'evidence_residual_v2':
+        comparisons.append({'name': 'satellite_residual_net_benefit', 'family': 'satellite_residual',
+                            'left': {'files': runs['full'], 'condition': 'paired',
+                                     'prediction_column': 'satellite_fused_prediction'},
+                            'right': {'files': runs['full'], 'condition': 'paired',
+                                      'prediction_column': 'base_prediction'}})
     for condition in ('wrong', 'noise', 'gaussian', 'zero'):
         comparisons.append({'name': f'{condition}_gap', 'family': 'satellite_replacement',
                             'left': {'files': runs['full'], 'condition': 'paired'},
@@ -194,7 +214,7 @@ def primary_comparisons(runs):
     return comparisons
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description='EST 预设比较族的配对分组统计')
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument('--comparisons', type=Path)
@@ -202,15 +222,18 @@ def main():
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--repetitions', type=int, default=10000)
     parser.add_argument('--group', choices=('sequence', 'spatial_group'), default='sequence')
-    args = parser.parse_args()
+    parser.add_argument('--schema', choices=('legacy', 'evidence_residual_v2', 'multiscale_satread_v1'))
+    args = parser.parse_args(argv)
     if args.comparisons is not None:
         specification = read_json(args.comparisons)
     else:
+        if args.schema is None:
+            raise ValueError('读取 runs.json 时必须明确指定预测版本 --schema')
         runs = {}
         for index in args.run_index:
             for name, paths in read_json(index).items():
                 runs.setdefault(name, []).extend(paths)
-        specification = {'comparisons': primary_comparisons(runs)}
+        specification = {'comparisons': primary_comparisons(runs, args.schema)}
     results = []
     for item in specification['comparisons']:
         subset = item.get('subset', 'all')

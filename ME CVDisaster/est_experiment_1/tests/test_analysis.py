@@ -114,6 +114,16 @@ def test_prediction_column_and_single_model_comparisons(tmp_path):
         'paired', 'wrong', 'noise', 'gaussian', 'zero'}
     with pytest.raises(ValueError):
         primary_comparisons({})
+    current = primary_comparisons({'full': [str(path)]}, schema='evidence_residual_v2')
+    neighbor = next(item for item in current if item['name'] == 'neighbor_net_benefit')
+    assert neighbor['right']['prediction_column'] == 'satellite_fused_prediction'
+    satellite = next(item for item in current if item['name'] == 'satellite_residual_net_benefit')
+    assert satellite['left']['prediction_column'] == 'satellite_fused_prediction'
+    assert satellite['right']['prediction_column'] == 'base_prediction'
+    main = primary_comparisons({'full': [str(path)]}, schema='multiscale_satread_v1')
+    assert len(main) == 5
+    assert main[0]['name'] == 'satellite_residual_net_benefit'
+    assert main[0]['right']['prediction_column'] == 'base_prediction'
 
 
 def test_trained_satellite_comparison_real_predictions(tmp_path):

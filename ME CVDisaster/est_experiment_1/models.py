@@ -1,260 +1,307 @@
 import math
 
 import tensorflow as tf
-from tensorflow_addons.activations import sparsemax
+from keras.applications.convnext import LayerScale
 
 from common import sha256
 
 
-VARIANTS = ('full', 'no_satellite')
+VARIANTS = ('full',)
 
 
-def policy(variant):
+def output_names(variant='full'):
     if variant not in VARIANTS:
         raise ValueError(f'未知模型: {variant}')
-    return dict(variant=variant, ground=True, satellite=True, neighbors=True, auxiliary=True,
-                satellite_evidence=variant == 'full')
+    return ('base', 'final', 'context_aux')
+
+
+class PrecisionLayerScale(LayerScale):
+    def call(self, inputs):
+        return inputs * tf.cast(self.gamma, inputs.dtype)
+
+
+def precision_layer(layer):
+    if isinstance(layer, tf.keras.Model):
+        return tf.keras.models.clone_model(layer, clone_function=precision_layer)
+    config = layer.get_config()
+    if isinstance(layer, tf.keras.layers.InputLayer):
+        return layer.__class__.from_config(config)
+    config['dtype'] = 'float32' if isinstance(layer, tf.keras.layers.Normalization) else 'mixed_float16'
+    return (PrecisionLayerScale if isinstance(layer, LayerScale) else layer.__class__).from_config(config)
+
+
+def residual_output(backbone, stage, block):
+    identity = backbone.get_layer(f'convnext_tiny_stage_{stage}_block_{block}_identity')
+    consumers = [layer for layer in backbone.layers
+                 if any(value is identity.output for node in layer._inbound_nodes for value in node.keras_inputs)]
+    if len(consumers) != 1 or consumers[0].get_config().get('function') != '__operators__.add':
+        raise ValueError('ConvNeXt 阶段的残差输出结构不一致')
+    return consumers[0].output
 
 
 class Encoder(tf.keras.layers.Layer):
-    def __init__(self, shape, settings, **kwargs):
+    def __init__(self, shape, settings, first_trainable_stage, **kwargs):
         super().__init__(**kwargs)
-        self.backbone = tf.keras.applications.ConvNeXtTiny(
-            include_top=False, include_preprocessing=True, pooling=None,
-            weights=settings['initial_weights'], input_shape=tuple(shape))
+        tf.keras.mixed_precision.set_global_policy('float32')
+        backbone = tf.keras.applications.ConvNeXtTiny(include_top=False, include_preprocessing=True,
+            pooling=None, weights=settings['initial_weights'], input_shape=tuple(shape))
+        tf.keras.mixed_precision.set_global_policy(settings['precision_policy'])
+        if settings['precision_policy'] == 'mixed_float16':
+            mixed = tf.keras.models.clone_model(backbone, clone_function=precision_layer)
+            mixed.set_weights(backbone.get_weights())
+            backbone = mixed
+        features = [residual_output(backbone, 1, 2), residual_output(backbone, 2, 8), backbone.output]
+        expected = [(shape[0] // stride, shape[1] // stride, channels)
+                    for stride, channels in ((8, 192), (16, 384), (32, 768))]
+        if [tuple(value.shape[1:]) for value in features] != expected:
+            raise ValueError('ConvNeXt 多阶段特征尺寸不一致')
+        self.backbone = tf.keras.Model(backbone.input, features, name=f'{self.name}_features')
+        for layer in self.backbone.layers:
+            frozen = ('_stem' in layer.name or isinstance(layer, (tf.keras.layers.InputLayer,
+                                                                 tf.keras.layers.Normalization)))
+            frozen |= any(f'_stage_{stage}_' in layer.name for stage in range(first_trainable_stage - 1))
+            frozen |= any(layer.name.endswith(f'_downsampling_block_{stage - 2}')
+                          for stage in range(2, first_trainable_stage))
+            layer.trainable = not frozen
 
     def call(self, inputs, training=None):
         return self.backbone(inputs, training=training)
 
 
 class Position(tf.keras.layers.Layer):
+    def __init__(self, seed, **kwargs):
+        super().__init__(dtype='float32', **kwargs)
+        self.seed = seed
+
     def build(self, shape):
-        self.position = self.add_weight(
-            'position', shape=(1, shape[1], shape[2], shape[3]),
-            initializer=tf.keras.initializers.RandomNormal(stddev=0.02))
+        self.position = self.add_weight('position', shape=(1, shape[1], shape[2], shape[3]),
+            initializer=tf.keras.initializers.RandomNormal(stddev=.02, seed=self.seed))
 
     def call(self, inputs):
         return inputs + self.position
 
 
-class SatelliteModulation(tf.keras.layers.Layer):
-    def __init__(self, dimension, heads, attention_dimension, strength, **kwargs):
-        super().__init__(**kwargs)
-        self.strength = strength
-        self.norm = tf.keras.layers.LayerNormalization(epsilon=1e-5)
-        self.satellite_norm = tf.keras.layers.LayerNormalization(epsilon=1e-5)
-        self.reader = tf.keras.layers.MultiHeadAttention(
-            heads, attention_dimension // heads, output_shape=dimension)
-        self.hidden = tf.keras.layers.Dense(dimension, activation='gelu')
-        self.film = tf.keras.layers.Dense(2 * dimension, kernel_initializer='zeros',
-                                          bias_initializer='zeros')
+class AttentionPooling(tf.keras.layers.Layer):
+    def __init__(self, dimension, seed, **kwargs):
+        super().__init__(dtype='float32', **kwargs)
+        self.content = tf.keras.layers.Dense(dimension // 2, activation='tanh', dtype='float32',
+            kernel_initializer=tf.keras.initializers.GlorotUniform(seed=seed))
+        self.gate = tf.keras.layers.Dense(dimension // 2, activation='sigmoid', dtype='float32',
+            kernel_initializer=tf.keras.initializers.GlorotUniform(seed=seed + 1))
+        self.score = tf.keras.layers.Dense(1, use_bias=False, dtype='float32',
+            kernel_initializer=tf.keras.initializers.GlorotUniform(seed=seed + 2))
+
+    def call(self, tokens):
+        weight = tf.nn.softmax(self.score(self.content(tokens) * self.gate(tokens)), axis=1)
+        return tf.reduce_sum(tokens * weight, axis=1)
+
+
+class GroundSummary(tf.keras.layers.Layer):
+    def __init__(self, settings, **kwargs):
+        super().__init__(dtype='float32', **kwargs)
+        self.dimension = settings['stage_dimension']
+        self.projections = [tf.keras.layers.Dense(self.dimension, dtype='float32',
+            kernel_initializer=tf.keras.initializers.GlorotUniform(seed=settings['seed'] + 100 + i))
+            for i in range(3)]
+        self.norms = [tf.keras.layers.LayerNormalization(epsilon=1e-5, dtype='float32') for _ in range(3)]
+        self.pools = [AttentionPooling(self.dimension, settings['seed'] + 200 + 3 * i) for i in range(3)]
+        self.combine = tf.keras.layers.Dense(settings['dimension'], activation='gelu', dtype='float32',
+            kernel_initializer=tf.keras.initializers.GlorotUniform(seed=settings['seed'] + 210))
+        self.norm = tf.keras.layers.LayerNormalization(epsilon=1e-5, dtype='float32')
+
+    def call(self, features):
+        summaries = []
+        for feature, projection, norm, pool in zip(features, self.projections, self.norms, self.pools):
+            projected = norm(projection(feature))
+            summaries.append(pool(tf.reshape(projected, [-1, projected.shape[1] * projected.shape[2], self.dimension])))
+        return self.norm(self.combine(tf.concat(summaries, axis=-1)))
+
+
+class SatelliteTokens(tf.keras.layers.Layer):
+    def __init__(self, settings, **kwargs):
+        super().__init__(dtype='float32', **kwargs)
+        self.dimension = settings['stage_dimension']
+        self.projections = [tf.keras.layers.Dense(self.dimension, dtype='float32',
+            kernel_initializer=tf.keras.initializers.GlorotUniform(seed=settings['seed'] + 110 + i))
+            for i in range(2)]
+        self.positions = [Position(settings['seed'] + 120 + i) for i in range(2)]
+        self.global_pool = tf.keras.layers.AveragePooling2D(2, dtype='float32')
+
+    def call(self, features):
+        scales = [features[1], self.global_pool(features[2])]
+        tokens = []
+        for feature, projection, position in zip(scales, self.projections, self.positions):
+            value = position(projection(feature))
+            tokens.append(tf.reshape(value, [-1, value.shape[1] * value.shape[2], self.dimension]))
+        return tf.concat(tokens, axis=1)
+
+
+class SatelliteContext(tf.keras.layers.Layer):
+    def __init__(self, settings, **kwargs):
+        super().__init__(dtype='float32', **kwargs)
+        self.norm = tf.keras.layers.LayerNormalization(epsilon=1e-5, dtype='float32')
+        self.reader = tf.keras.layers.MultiHeadAttention(settings['heads'],
+            settings['attention_dimension'] // settings['heads'], output_shape=settings['dimension'], dtype='float32')
 
     def call(self, inputs, training=None):
         ground, satellite = inputs
-        normalized = self.norm(ground)
-        context = self.reader(normalized, self.satellite_norm(satellite), training=training)
-        gamma, beta = tf.split(tf.tanh(self.film(self.hidden(context))), 2, axis=-1)
-        return ground + self.strength * (gamma * normalized + beta)
-
-
-class Evidence(tf.keras.layers.Layer):
-    def __init__(self, dimension, heads, attention_dimension, threshold, **kwargs):
-        super().__init__(**kwargs)
-        self.heads = heads
-        self.width = attention_dimension // heads
-        self.threshold = threshold
-        self.norm = tf.keras.layers.LayerNormalization(epsilon=1e-5)
-        self.query = tf.keras.layers.Dense(attention_dimension, use_bias=False)
-        self.key = tf.keras.layers.Dense(attention_dimension, use_bias=False)
-        self.value = tf.keras.layers.Dense(attention_dimension, use_bias=False)
-        self.relationship = tf.keras.layers.Dense(heads, use_bias=False)
-        self.projection = tf.keras.layers.Dense(dimension, use_bias=False)
-
-    def build(self, shape):
-        self.null_key = self.add_weight(
-            'null_key', shape=(self.heads, self.width),
-            initializer=tf.keras.initializers.RandomNormal(stddev=0.02))
-        super().build(shape)
-
-    def split_heads(self, value):
-        value = tf.reshape(value, [tf.shape(value)[0], tf.shape(value)[1], self.heads, self.width])
-        return tf.transpose(value, [0, 2, 1, 3])
-
-    def call(self, inputs):
-        target, neighbors, mask, relations = inputs
-        tf.debugging.assert_greater_equal(mask, 0.0)
-        tf.debugging.assert_less_equal(mask, 1.0)
-        query = self.split_heads(self.query(self.norm(target)))
-        observations, masses = [], []
-        for index in range(int(neighbors.shape[1])):
-            current = self.norm(neighbors[:, index])
-            key = self.split_heads(self.key(current))
-            value = self.split_heads(self.value(current))
-            scores = tf.einsum('bhqd,bhkd->bhqk', query, key) / math.sqrt(self.width)
-            scores += self.relationship(relations[:, index])[:, :, None, None]
-            scores = tf.where(mask[:, index, None, None, None] > 0, scores, -1e9)
-            null_score = tf.einsum('bhqd,hd->bhq', query, self.null_key)[..., None] / math.sqrt(self.width)
-            weights = sparsemax(tf.concat([scores, null_score], axis=-1), axis=-1)
-            tf.debugging.check_numerics(weights, 'Sparsemax 权重出现非有限数值')
-            real_weights = weights[..., :-1]
-            mass = tf.reduce_sum(real_weights, axis=-1)
-            # Null Value 为零；读取局部证据后计算邻图之间的重复程度。
-            observed = tf.einsum('bhqk,bhkd->bhqd', real_weights, value)
-            observed = tf.math.divide_no_nan(observed, mass[..., None])
-            observed = tf.reshape(tf.transpose(observed, [0, 2, 1, 3]),
-                                  [tf.shape(target)[0], tf.shape(target)[1], self.heads * self.width])
-            observations.append(observed)
-            masses.append(tf.reduce_mean(mass, axis=1) * mask[:, index, None])
-        values = tf.stack(observations, axis=2)
-        mass = tf.stack(masses, axis=2)
-        normalized = tf.math.l2_normalize(values, axis=-1)
-        similarity = tf.einsum('bqnd,bqmd->bqnm', normalized, normalized)
-        similarity = tf.clip_by_value((similarity - self.threshold) / (1.0 - self.threshold), 0.0, 1.0)
-        identity = tf.eye(int(neighbors.shape[1]), dtype=values.dtype)[None, None]
-        similarity = similarity * (1.0 - identity) + identity
-        density = tf.reduce_sum(similarity * mask[:, None, None, :], axis=-1)
-        weight = tf.math.divide_no_nan(mass, density)
-        weight /= 1.0 + tf.reduce_sum(weight, axis=-1, keepdims=True)
-        increment = tf.reduce_mean(tf.reduce_sum(values * weight[..., None], axis=2), axis=1)
-        return self.projection(increment)
+        result, scores = self.reader(ground[:, None], self.norm(satellite), training=training,
+                                     return_attention_scores=True)
+        return result[:, 0], scores[:, :, 0]
 
 
 class UncertaintyGate(tf.keras.layers.Layer):
     def __init__(self, settings, **kwargs):
-        super().__init__(**kwargs)
-        self.start = settings['gate_start_epoch']
-        self.end = settings['gate_full_epoch']
+        super().__init__(dtype='float32', **kwargs)
+        self.start, self.end = settings['gate_start_epoch'], settings['gate_full_epoch']
         self.steps_per_epoch = 1
+        self.hidden = tf.keras.layers.Dense(32, activation='gelu', dtype='float32',
+            kernel_initializer=tf.keras.initializers.GlorotUniform(seed=settings['seed'] + 301))
+        self.route = tf.keras.layers.Dense(3, dtype='float32',
+            kernel_initializer=tf.keras.initializers.RandomNormal(0, .02, seed=settings['seed'] + 302))
 
     def build(self, shape):
         self.slope = self.add_weight('slope', shape=(), initializer=tf.keras.initializers.Constant(1.0))
         self.intercept = self.add_weight('intercept', shape=(), initializer=tf.keras.initializers.Constant(-2.0))
         self.progress = self.add_weight('progress', shape=(), initializer='zeros', trainable=False)
 
-    def call(self, probability):
-        probability = tf.clip_by_value(probability, 1e-7, 1.0)
-        uncertainty = tf.stop_gradient(-tf.reduce_sum(probability * tf.math.log(probability), axis=-1,
-                                                     keepdims=True) / math.log(3))
+    def call(self, inputs):
+        probability, external_probability, features = inputs
+        probability = tf.stop_gradient(tf.clip_by_value(probability, 1e-7, 1.0))
+        external_probability = tf.stop_gradient(tf.clip_by_value(external_probability, 1e-7, 1.0))
+        uncertainty = -tf.reduce_sum(probability * tf.math.log(probability), axis=-1, keepdims=True) / math.log(3)
+        mixture = .5 * (probability + external_probability)
+        disagreement = .5 * tf.reduce_sum(probability * tf.math.log(probability / mixture)
+            + external_probability * tf.math.log(external_probability / mixture), axis=-1, keepdims=True)
+        context = tf.concat([features, disagreement, tf.reduce_max(external_probability, axis=-1, keepdims=True)], -1)
+        raw = tf.sigmoid(self.route(self.hidden(context)) + tf.nn.softplus(self.slope) * uncertainty + self.intercept)
         release = tf.clip_by_value((self.progress - self.start) / (self.end - self.start), 0.0, 1.0)
-        return release * tf.sigmoid(tf.nn.softplus(self.slope) * uncertainty + self.intercept)
+        return release * raw, raw
 
 
 class ClassificationLoss(tf.keras.losses.Loss):
-    def __init__(self, ordinal_weight, boundary_weights):
+    def __init__(self, ordinal_weight, boundary_weights, class_weights=(1.0, 1.0, 1.0)):
         super().__init__(name='classification_ordinal')
-        self.ordinal_weight = ordinal_weight
-        self.boundary_weights = boundary_weights
+        self.ordinal_weight, self.boundary_weights, self.class_weights = ordinal_weight, boundary_weights, class_weights
 
     def call(self, labels, probability):
         labels = tf.cast(tf.reshape(labels, [-1]), tf.int32)
         ce = tf.keras.losses.sparse_categorical_crossentropy(labels, probability)
         cumulative = tf.cumsum(probability, axis=-1)[:, :2]
         expected = tf.cast(labels[:, None] <= tf.range(2)[None, :], probability.dtype)
-        ordinal = 0.5 * tf.reduce_sum(tf.square(cumulative - expected) *
-                                     tf.cast(self.boundary_weights, probability.dtype), axis=-1)
-        return ce + self.ordinal_weight * ordinal
+        ordinal = .5 * tf.reduce_sum(tf.square(cumulative - expected) * tf.cast(self.boundary_weights, probability.dtype), -1)
+        return tf.gather(tf.constant(self.class_weights, dtype=ce.dtype), labels) * (ce + self.ordinal_weight * ordinal)
 
 
-def classifier(name):
+class ModerateMetric(tf.keras.metrics.Metric):
+    def __init__(self, score, **kwargs):
+        super().__init__(name=f'moderate_{score}', dtype='float32', **kwargs)
+        if score not in ('recall', 'f1'):
+            raise ValueError('Moderate 指标类型无效')
+        self.score = score
+        self.matrix = self.add_weight('matrix', shape=(3, 3), initializer='zeros')
+
+    def update_state(self, y_true, y_pred, sample_weight=None):
+        labels = tf.cast(tf.reshape(y_true, [-1]), tf.int32)
+        predicted = tf.argmax(y_pred, axis=-1, output_type=tf.int32)
+        weight = None if sample_weight is None else tf.cast(tf.reshape(sample_weight, [-1]), tf.float32)
+        self.matrix.assign_add(tf.math.confusion_matrix(labels, predicted, num_classes=3, weights=weight, dtype=tf.float32))
+
+    def result(self):
+        correct, actual = self.matrix[1, 1], tf.reduce_sum(self.matrix[1])
+        denominator = actual if self.score == 'recall' else actual + tf.reduce_sum(self.matrix[:, 1])
+        return tf.math.divide_no_nan(correct if self.score == 'recall' else 2 * correct, denominator)
+
+    def reset_state(self):
+        self.matrix.assign(tf.zeros_like(self.matrix))
+
+
+def classifier(name, seed):
     return tf.keras.Sequential([
-        tf.keras.layers.Dense(64), tf.keras.layers.LeakyReLU(),
-        tf.keras.layers.Dropout(0.2), tf.keras.layers.Dense(3, activation='softmax')], name=name)
+        tf.keras.layers.Dense(64, dtype='float32', kernel_initializer=tf.keras.initializers.GlorotUniform(seed=seed)),
+        tf.keras.layers.LeakyReLU(dtype='float32'), tf.keras.layers.Dropout(.2, seed=seed + 1, dtype='float32'),
+        tf.keras.layers.Dense(3, dtype='float32', kernel_initializer=tf.keras.initializers.GlorotUniform(seed=seed + 2))], name=name)
 
 
 def build_model(settings, variant='full'):
-    p = policy(variant)
+    output_names(variant)
     if sha256(settings['initial_weights']) != settings['initial_sha256']:
         raise ValueError('ConvNeXt-Tiny ImageNet 初始权重指纹不一致')
-    dimension = settings['dimension']
-    inputs = {
-        'ground': tf.keras.Input(settings['ground_shape'], name='ground'),
-        'satellite': tf.keras.Input(settings['satellite_shape'], name='satellite'),
-        'neighbors': tf.keras.Input((settings['neighbors'], *settings['ground_shape']), name='neighbors'),
-        'mask': tf.keras.Input((settings['neighbors'],), name='mask'),
-        'relations': tf.keras.Input((settings['neighbors'], 2), name='relations')}
-    ground_encoder = Encoder(settings['ground_shape'], settings, name='svi')
-    satellite_encoder = Encoder(settings['satellite_shape'], settings, name='sat')
-    ground_projection = tf.keras.layers.Dense(dimension, name='ground_projection')
-    ground_position = Position(name='ground_position')
-    satellite_projection = tf.keras.layers.Dense(dimension, name='satellite_projection')
-    satellite_parts = []
-    satellite = inputs['satellite']
-    local = tf.keras.layers.CenterCrop(settings['local_crop_size'], settings['local_crop_size'])(satellite)
-    local = tf.keras.layers.Resizing(*settings['satellite_shape'][:2])(local)
-    for scale, image in enumerate((satellite, local)):
-        feature = satellite_projection(satellite_encoder(image))
-        feature = tf.keras.layers.AveragePooling2D(2)(feature)
-        feature = Position(name=f'satellite_position_{scale}')(feature)
-        satellite_parts.append(tf.keras.layers.Reshape((-1, dimension))(feature))
-    satellite_tokens = tf.keras.layers.Concatenate(axis=1)(satellite_parts)
-    modulation = SatelliteModulation(dimension, settings['heads'], settings['attention_dimension'],
-                                     settings['film_strength'], name='satellite_modulation')
-
-    def encode_ground(image):
-        feature = ground_position(ground_projection(ground_encoder(image)))
-        feature = tf.keras.layers.Reshape((-1, dimension))(feature)
-        return modulation([feature, satellite_tokens]) if p['satellite_evidence'] else feature
-
-    target = encode_ground(inputs['ground'])
-    neighbors = []
-    height, width = [item // 32 for item in settings['ground_shape'][:2]]
-    for index in range(settings['neighbors']):
-        feature = encode_ground(inputs['neighbors'][:, index])
-        feature = tf.keras.layers.Reshape((height, width, dimension))(feature)
-        feature = tf.keras.layers.AveragePooling2D(2)(feature)
-        neighbors.append(tf.keras.layers.Reshape((-1, dimension))(feature))
-    increment = Evidence(dimension, settings['heads'], settings['attention_dimension'],
-                         settings['redundancy_threshold'], name='evidence')(
-        [target, tf.stack(neighbors, axis=1), inputs['mask'], inputs['relations']])
-    ground_context = tf.keras.layers.LayerNormalization(epsilon=1e-5, name='ground_context_norm')(
-        tf.keras.layers.GlobalAveragePooling1D()(target))
-    if p['satellite_evidence']:
-        satellite_context = tf.keras.layers.LayerNormalization(epsilon=1e-5, name='satellite_context_norm')(
-            tf.keras.layers.GlobalAveragePooling1D()(satellite_tokens))
-    else:
-        satellite_context = tf.zeros_like(ground_context)
-    joint = tf.keras.layers.Concatenate(name='joint_context')(
-        [ground_context, satellite_context, ground_context * satellite_context])
-    base = tf.keras.layers.Dense(dimension, activation='gelu', name='joint_projection')(joint)
-    head = classifier('shared_classifier')
-    base_prediction = head(base)
-    gate = UncertaintyGate(settings, name='uncertainty_gate')(base_prediction)
-    final_prediction = head(base + gate * increment)
-    satellite_prediction = classifier('satellite_classifier')(
-        tf.keras.layers.GlobalAveragePooling1D()(satellite_tokens))
-    outputs = {'final': tf.keras.layers.Activation('linear', name='final')(final_prediction),
-               'base': tf.keras.layers.Activation('linear', name='base')(base_prediction),
-               'satellite_aux': tf.keras.layers.Activation('linear', name='satellite_aux')(satellite_prediction)}
-    model = tf.keras.Model(inputs, outputs, name='convnext_tiny_mare')
-    model.satellite_evidence = p['satellite_evidence']
+    tf.keras.mixed_precision.set_global_policy(settings['precision_policy'])
+    inputs = {'ground': tf.keras.Input(settings['ground_shape'], name='ground'),
+              'satellite': tf.keras.Input(settings['satellite_shape'], name='satellite')}
+    ground_encoder = Encoder(settings['ground_shape'], settings, settings['ground_trainable_from_stage'], name='svi')
+    satellite_encoder = Encoder(settings['satellite_shape'], settings, settings['satellite_trainable_from_stage'], name='sat')
+    ground = GroundSummary(settings, name='ground_summary')(ground_encoder(inputs['ground']))
+    tokens = SatelliteTokens(settings, name='satellite_tokens')(satellite_encoder(inputs['satellite']))
+    context, attention = SatelliteContext(settings, name='satellite_context')([ground, tokens])
+    base_logits = classifier('ground_classifier', settings['seed'] + 400)(ground)
+    base = tf.keras.layers.Softmax(dtype='float32', name='base')(base_logits)
+    context_aux = tf.keras.layers.Softmax(dtype='float32', name='context_aux')(
+        classifier('context_classifier', settings['seed'] + 410)(context))
+    product = tf.keras.layers.Multiply(dtype='float32')([ground, context])
+    joint = tf.keras.layers.Concatenate(dtype='float32')([ground, context, product])
+    delta = classifier('satellite_correction', settings['seed'] + 420)(joint)
+    gate, raw = UncertaintyGate(settings, name='satellite_gate')([base, context_aux, joint])
+    bounded = tf.keras.layers.Activation('tanh', dtype='float32')(delta)
+    bounded = tf.keras.layers.Rescaling(settings['residual_logit_limit'], dtype='float32')(bounded)
+    correction = tf.keras.layers.Multiply(dtype='float32')([gate, bounded])
+    logits = tf.keras.layers.Add(dtype='float32')([base_logits, correction])
+    final = tf.keras.layers.Softmax(dtype='float32', name='final')(logits)
+    model = tf.keras.Model(inputs, {'base': base, 'final': final, 'context_aux': context_aux}, name='multiscale_satread')
+    model.gate_names = ('satellite_gate',)
+    model.backbone_multipliers = {
+        **{v.ref(): settings['ground_gradient_multiplier'] for v in ground_encoder.trainable_variables},
+        **{v.ref(): settings['satellite_gradient_multiplier'] for v in satellite_encoder.trainable_variables}}
+    trainable = {v.ref() for v in model.trainable_variables}
+    kernels = set()
+    for layer in model.submodules:
+        if isinstance(layer, tf.keras.layers.DepthwiseConv2D):
+            kernels.add(layer.depthwise_kernel.ref())
+        elif hasattr(layer, 'kernel'):
+            kernels.add(layer.kernel.ref())
+    model.kernel_refs = frozenset(kernels & trainable)
+    model.diagnostics = {'satellite_gate_value': gate, 'satellite_gate_raw': raw,
+        'satellite_attention_entropy': -tf.reduce_mean(tf.reduce_sum(
+            attention * tf.math.log(tf.clip_by_value(attention, 1e-7, 1)), -1), -1, keepdims=True)}
     return model
+
+
+def prediction_model(model):
+    return tf.keras.Model(model.input, {**model.output, **model.diagnostics}, name='satellite_diagnostics')
+
+
+def parameter_variables(model):
+    states = {v.ref() for metric in model.metrics for v in metric.variables}
+    return [v for v in model.weights if v.ref() not in states]
 
 
 class WarmUpCosine(tf.keras.optimizers.schedules.LearningRateSchedule):
     def __init__(self, settings, steps):
         super().__init__()
-        self.base = settings['learning_rate']
-        self.start = settings['warmup_learning_rate']
-        self.warmup = settings['warmup_steps']
+        self.base, self.start, self.warmup = settings['learning_rate'], settings['warmup_learning_rate'], settings['warmup_steps']
         self.total = steps * settings['epochs']
         if self.total <= self.warmup:
             raise ValueError('调度总步数必须超过预热步数')
 
     def __call__(self, step):
         step = tf.cast(step, tf.float32)
-        decay = self.base * 0.5 * (1 + tf.cos(math.pi * (step - self.warmup) / (self.total - self.warmup)))
+        decay = self.base * .5 * (1 + tf.cos(math.pi * (step - self.warmup) / (self.total - self.warmup)))
         warmup = self.start + (self.base - self.start) * step / self.warmup
         return tf.where(step > self.total, 0.0, tf.where(step < self.warmup, warmup, decay))
 
 
 def compile_model(model, settings, steps):
-    model.get_layer('uncertainty_gate').steps_per_epoch = steps
-    model.compile(
-        optimizer=tf.keras.optimizers.SGD(WarmUpCosine(settings, steps)),
-        loss={'final': ClassificationLoss(settings['lambda_ordinal'], settings['ordinal_boundary_weights']),
-              'base': tf.keras.losses.SparseCategoricalCrossentropy(),
-              'satellite_aux': tf.keras.losses.SparseCategoricalCrossentropy()},
-        loss_weights={'final': 1.0, 'base': settings['lambda_base'],
-                      'satellite_aux': settings['lambda_satellite'] if model.satellite_evidence else 0.0},
-        metrics={'final': [tf.keras.metrics.SparseCategoricalAccuracy(name='accuracy')],
-                 'base': [tf.keras.metrics.SparseCategoricalAccuracy(name='accuracy')]})
+    model.objective_settings = settings
+    for name in model.gate_names:
+        model.get_layer(name).steps_per_epoch = steps
+    losses = {name: ClassificationLoss(settings['lambda_ordinal'] if name == 'final' else 0,
+        settings['ordinal_boundary_weights'], settings['class_weights']) for name in output_names()}
+    metrics = {name: [tf.keras.metrics.SparseCategoricalAccuracy(name='accuracy')] for name in losses}
+    for name in ('base', 'final'):
+        metrics[name] += [ModerateMetric('recall'), ModerateMetric('f1')]
+    optimizer = tf.keras.optimizers.SGD(WarmUpCosine(settings, steps))
+    if settings['precision_policy'] == 'mixed_float16':
+        optimizer = tf.keras.mixed_precision.LossScaleOptimizer(optimizer, dynamic=False, initial_scale=settings['loss_scale'])
+    model.compile(optimizer=optimizer, loss=losses,
+        loss_weights={'base': settings['lambda_base'], 'final': 1.0, 'context_aux': settings['lambda_context']}, metrics=metrics)

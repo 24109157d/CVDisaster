@@ -109,22 +109,10 @@ def publish(directory, sets, settings, sources):
         name_csv = f'{name}.csv'
         write_csv(output / name_csv, frame.to_dict('records'))
         files[name_csv] = sha256(output / name_csv)
-        adjacent = neighbors(frame, settings)
-        neighbor_file = output / f'{name}_neighbors.csv'
-        with neighbor_file.open('x', encoding='utf-8', newline='') as handle:
-            writer = csv.DictWriter(handle, fieldnames=[
-                'sample_id', 'neighbor_id', 'rank', 'distance_m', 'delta_seconds'])
-            writer.writeheader()
-            writer.writerows(adjacent)
-        files[neighbor_file.name] = sha256(neighbor_file)
-        covered = {item['sample_id'] for item in adjacent}
-        counts[name] = {'targets': len(frame), 'with_neighbors': len(covered),
-                        'sequences': int(frame['sequence'].nunique())}
+        counts[name] = {'targets': len(frame), 'sequences': int(frame['sequence'].nunique())}
     write_json(output / 'manifest.json', {'protocol': settings['split_protocol'], 'files': files, 'counts': counts,
                                         'split_settings': {key: settings[key] for key in SPLIT_KEYS},
                                         'reference_splits_sha256': EST_REFERENCE_SHA256,
-                                        'neighbor_settings': {key: settings[key] for key in (
-                                            'neighbors', 'radius_m', 'time_seconds', 'past_only')},
                                         'sources': sources, 'spatial_independence': False})
     return str(output)
 

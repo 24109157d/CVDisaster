@@ -4,7 +4,6 @@ import os
 import numpy as np
 import pandas as pd
 import pytest
-from pyproj import Geod
 
 from common import EST_REFERENCE_SHA256, ROOT, check_manifest_settings, configuration, load_manifest, read_csv, sha256
 from prepare import spatial_groups, validation_split
@@ -14,30 +13,15 @@ def manifest_path():
     return Path(os.environ.get('EST_TEST_MANIFEST', ROOT / '.local-cache' / 'manifest-est626'))
 
 
-def test_real_manifest_access_and_neighbors():
+def test_real_manifest_access():
     directory = manifest_path()
     manifest = load_manifest(directory)
     settings = configuration()
     check_manifest_settings(settings, manifest)
     sets = {}
-    geod = Geod(ellps='WGS84')
     for split in ('train', 'validation', 'refit', 'test'):
         rows = {item['sample_id']: item for item in read_csv(directory / f'{split}.csv')}
         sets[split] = set(rows)
-        adjacent = read_csv(directory / f'{split}_neighbors.csv')
-        selected = set()
-        for item in adjacent:
-            a, b = rows[item['sample_id']], rows[item['neighbor_id']]
-            assert a['sample_id'] != b['sample_id']
-            assert a['sequence'] == b['sequence']
-            assert (a['sample_id'], b['sample_id']) not in selected
-            selected.add((a['sample_id'], b['sample_id']))
-            _, _, distance = geod.inv(float(a['longitude']), float(a['latitude']),
-                                     float(b['longitude']), float(b['latitude']))
-            assert distance <= settings['radius_m'] + 1e-6
-            assert abs(float(b['timestamp']) - float(a['timestamp'])) <= settings['time_seconds']
-            np.testing.assert_allclose(distance, float(item['distance_m']), atol=1e-6)
-        assert set(adjacent[0]) == {'sample_id', 'neighbor_id', 'rank', 'distance_m', 'delta_seconds'}
     assert not sets['train'] & sets['validation']
     assert not sets['refit'] & sets['test']
     assert sets['train'] | sets['validation'] == sets['refit']
@@ -81,3 +65,19 @@ def test_exact_reproduced_est_membership_order_and_seed():
     manifest = load_manifest(directory)
     with pytest.raises(ValueError, match='固定划分不一致'):
         check_manifest_settings({**settings, 'split_seed': 42}, manifest)
+
+
+def test_publish_preserves_real_target_files(tmp_path):
+    from prepare import publish
+    source = manifest_path()
+    frames = {name: pd.DataFrame(read_csv(source / f'{name}.csv'))
+              for name in ('train', 'validation', 'refit', 'test')}
+    for frame in frames.values():
+        frame['label'] = frame['label'].astype(int)
+    output = tmp_path / 'manifest'
+    publish(output, frames, configuration(), load_manifest(source)['sources'])
+    manifest = load_manifest(output)
+    assert set(manifest['files']) == {f'{name}.csv' for name in frames}
+    for name in frames:
+        assert sha256(output / f'{name}.csv') == sha256(source / f'{name}.csv')
+    check_manifest_settings(configuration(), manifest)

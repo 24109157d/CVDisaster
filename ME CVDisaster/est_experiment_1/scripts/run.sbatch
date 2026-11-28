@@ -63,7 +63,4 @@ sha256sum --check "$ASSETS/wheels/SHA256SUMS"
 "$ENV/bin/python" -m pip check
 "$ENV/bin/python" prepare.py --metadata "$DATA/02_Position/CVIAN_position.geojson" --est-train "$REFERENCE/est_train_60.csv" --est-test "$REFERENCE/est_test_60.csv" --est-config "$REFERENCE/est_config.json" --output "$MANIFEST"
 "$ENV/bin/python" validation_cases.py --manifest "$MANIFEST" --data-root "$DATA" --weights /scratch/liuzeyu/heyinxi/pretrained/keras/models/convnext_tiny_notop.h5 --output "$RUN/cases.json"
-for VARIANT in full no_satellite; do
-    "$ENV/bin/python" verify_model.py --cases "$RUN/cases.json" --variant "$VARIANT" --output "$RUN/verification/$VARIANT" --gpus 2
-done
-"$ENV/bin/python" pipeline.py --manifest "$MANIFEST" --output "$RUN/output" --gpus 2
+"$ENV/bin/python" pipeline.py --manifest "$MANIFEST" --cases "$RUN/cases.json" --verification-output "$RUN/verification" --output "$RUN/output" --gpus 2

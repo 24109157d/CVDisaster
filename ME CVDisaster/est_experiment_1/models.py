@@ -139,7 +139,10 @@ class SatelliteTokens(tf.keras.layers.Layer):
 class SatelliteContext(tf.keras.layers.Layer):
     def __init__(self, settings, **kwargs):
         super().__init__(dtype='float32', **kwargs)
+        self.local_count = (settings['satellite_shape'][0] // 16) * (settings['satellite_shape'][1] // 16)
         self.norm = tf.keras.layers.LayerNormalization(epsilon=1e-5, dtype='float32')
+        self.local_pool = AttentionPooling(settings['stage_dimension'], settings['seed'] + 320)
+        self.global_pool = AttentionPooling(settings['stage_dimension'], settings['seed'] + 323)
         self.global_projection = tf.keras.layers.Dense(settings['dimension'], dtype='float32',
             kernel_initializer=tf.keras.initializers.GlorotUniform(seed=settings['seed'] + 310))
         self.global_norm = tf.keras.layers.LayerNormalization(epsilon=1e-5, dtype='float32')
@@ -150,8 +153,9 @@ class SatelliteContext(tf.keras.layers.Layer):
     def call(self, inputs, training=None):
         ground, satellite = inputs
         tokens = self.norm(satellite)
-        # 独立卫星摘要提供直接监督，区域读取补充当前街景所需的信息。
-        global_summary = self.global_norm(self.global_projection(tf.reduce_mean(tokens, axis=1)))
+        local_summary = self.local_pool(tokens[:, :self.local_count])
+        region_summary = self.global_pool(tokens[:, self.local_count:])
+        global_summary = self.global_norm(self.global_projection(tf.concat([local_summary, region_summary], axis=-1)))
         result, scores = self.reader(ground[:, None], tokens, training=training,
                                      return_attention_scores=True)
         return self.context_norm(tf.cast(result[:, 0], tf.float32) + global_summary), scores[:, :, 0], global_summary

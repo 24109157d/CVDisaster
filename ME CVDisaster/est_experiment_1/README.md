@@ -2,7 +2,7 @@
 
 ## 模型与输入
 
-模型使用 ConvNeXt-Tiny，结构标识为 `multiscale_satread_v2`，训练目标标识为 `multiscale_protection_v2`。完整模型输入当前街景 512×1024 和正确配对卫星 512×512，输出 Minor、Moderate、Severe 概率。`full` 与独立街景对照 `no_satellite` 分别训练，训练种子为 626。
+模型使用 ConvNeXt-Tiny，结构标识为 `multiscale_satread_v3`，训练目标标识为 `multiscale_protection_v2`。完整模型输入当前街景 512×1024 和正确配对卫星 512×512，输出 Minor、Moderate、Severe 概率。`full` 与独立街景对照 `no_satellite` 分别训练，训练种子为 626。
 
 街景和卫星各自拥有一个 ImageNet 编码器，各执行一次图像编码。模型读取 EST 输入产生的特征。
 
@@ -10,7 +10,7 @@
 2. 卫星使用 Stage 3 的 32×32 个区域和 Stage 4 池化后的 8×8 个区域，共 1,088 个 Tokens。街景目标向量通过单个 Query 读取卫星区域，使用两个 Heads，每个 Head 64 维，输出 256 维条件证据。
 3. 条件证据产生 ContextAux 预测。街景、条件证据及逐通道乘积产生分类修正：`z_final = z_base + g * 2*tanh(delta)`。逐类别门控使用停止梯度的预测熵、概率分歧、证据置信度和视觉特征；第 2—5 轮逐渐释放。
 4. Moderate 类别损失权重为 1.25；有序累计概率损失、Moderate 概率保护和验证候选约束共同参与训练及模型选择。
-5. 卫星 Tokens 的平均摘要经过投影和 LayerNorm，直接产生 SatelliteAux 预测；同一摘要与区域读取结果相加并归一化，作为条件证据。SatelliteAux 的输入独立于街景，监督权重为 0.5。
+5. 卫星 Stage 3 与 Stage 4 的 Tokens 分别使用 gated attention pooling，连接两个尺度的摘要后投影并执行 LayerNorm，产生 SatelliteAux 预测；同一摘要与区域读取结果相加并归一化，作为条件证据。SatelliteAux 的输入独立于街景，监督权重为 0.5。
 
 ## 训练与数据
 
@@ -36,6 +36,7 @@
 ## 文件与运行
 
 - `models.py`：多阶段编码、区域读取、分类、损失和学习率。
+- `frozen_feature_probe.py`：使用固定 ImageNet 特征、训练集合内部的 Sequence 分组交叉验证及独立验证集合，检查卫星信息和联合特征的增益。
 - `dataset.py`、`prepare.py`、`conditions.py`：固定目标清单、图像增强和卫星替换。
 - `training.py`、`train.py`、`pipeline.py`：梯度累计、验证选择、重训、恢复、评价与统计。
 - `evaluate.py`、`analysis.py`：逐目标预测与配对统计。

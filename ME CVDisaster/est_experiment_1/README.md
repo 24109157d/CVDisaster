@@ -32,7 +32,7 @@
 
 ## 运行
 
-正式训练与评价仅在 Slurm 计算节点执行，使用现有 `cvdisaster_est` 环境。以下命令在本目录执行；`MANIFEST`、`OUTPUT` 指向已核实的数据名单及全新输出目录。
+正式训练与评价仅在 Slurm 计算节点执行，使用现有 `cvdisaster_est` 环境。`pyproj==3.6.1` 及其依赖 `certifi` 安装在作业独立目录，并通过 `PYTHONPATH` 使用；具体离线安装及文件指纹检查见 `scripts/probe_cpu.sbatch`。以下命令在本目录执行；`MANIFEST`、`OUTPUT` 指向已核实的数据名单及全新输出目录。
 
 ```bash
 python train.py --manifest "$MANIFEST" --output "$OUTPUT/full-select" --variant full --stage select --gpus 2
@@ -50,7 +50,7 @@ python evaluate.py --manifest "$MANIFEST" --run "$OUTPUT/full-refit" --output "$
 
 这项检查测量小样本下预训练特征的可用程度，不能证明完整微调后的网络排名。主实验保持 GCViT-Tiny。
 
-脚本使用指定 Git 提交的独立源码目录；不安装依赖、不修改共享环境、不申请 GPU。提交格式为 `sbatch scripts/probe_cpu.sbatch <完整提交号>`。
+脚本使用指定 Git 提交的独立源码目录和作业专用依赖目录。共享环境保持原样，资源申请仅包含 CPU 和内存。提交格式为 `sbatch scripts/probe_cpu.sbatch <完整提交号>`。
 
 ## 运行检查
 

@@ -2,7 +2,7 @@
 
 ## 模型与输入
 
-模型使用 ConvNeXt-Tiny，结构标识为 `multiscale_satread_v3`，训练目标标识为 `multiscale_protection_v2`。完整模型输入当前街景 512×1024 和正确配对卫星 512×512，输出 Minor、Moderate、Severe 概率。`full` 与独立街景对照 `no_satellite` 分别训练，训练种子为 626。
+模型使用 ConvNeXt-Tiny，结构标识为 `multiscale_satread_v3`，训练目标标识为 `multiscale_protection_v3`。完整模型输入当前街景 512×1024 和正确配对卫星 512×512，输出 Minor、Moderate、Severe 概率。`full` 与独立街景对照 `no_satellite` 分别训练，训练种子为 626。
 
 街景和卫星各自拥有一个 ImageNet 编码器，各执行一次图像编码。模型读取 EST 输入产生的特征。
 
@@ -17,7 +17,7 @@
 - 读取复现 EST 作业 4087311 的 seed=626 固定清单，保持 2,472 个训练目标、1,649 个测试目标的内容及顺序。训练集合内部按 Sequence 和 seed=626 划分为 1,971/501。
 - SGD，momentum=0，学习率 0.01，起点 0.001，预热 10 steps，200 epochs cosine 调度。有效 batch size=12，默认每设备 microbatch=2。
 - 街景训练 Stage 2—4，编码器梯度乘以 0.1；卫星训练 Stage 4，编码器梯度乘以 0.03。Stem 和此前阶段冻结。融合层使用完整梯度。
-- 可训练 kernel 使用 `0.5*1e-4*sum(kernel²)`，分类层 Dropout=0.2。训练亮度变化为 ±0.05×255，对比度为 [0.9,1.1]；验证和测试只使用固定 resize 和模型内预处理。
+- 可训练 kernel 使用 `0.5*1e-4*sum(kernel²)`，分类层 Dropout=0.2。训练街景与卫星分别以 0.5 概率水平翻转，亮度变化为 ±0.05×255，对比度为 [0.9,1.1]；验证和测试只使用固定 resize 和模型内预处理。
 - 每轮的数据顺序和增强由 seed、目标 ID、轮次确定。完整轮次恢复能够重新生成相同数据流；Dropout 随机状态没有保存，因此续训不保证逐位相同。
 - 完整模型损失为 `WCE(Final)+0.5 WCE(Base)+0.2 WOrdinalCDF(Final)+0.1 WCE(ContextAux)+0.5 WCE(SatelliteAux)+Protection+L2`，类别权重 `[1,1.25,1]`，有序分界权重 `[1,1]`，保护容忍量 0.02。独立街景模型保留相同街景编码器、分类器及对应损失，Base 与 Final 相同。
 - 选择阶段最多 200 epochs，patience=20。候选轮次的验证 Moderate recall 和 F1 均须达到同轮 Base，然后按 Final accuracy 选择。完整训练集合从 ImageNet 初始化重训选定轮数。选择与重训属于同一个模型设定。

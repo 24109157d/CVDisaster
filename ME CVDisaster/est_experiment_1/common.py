@@ -71,7 +71,7 @@ def configuration(path=ROOT / 'config.json'):
     value = read_json(path)
     if value['architecture_version'] != 'multiscale_satread_v3':
         raise ValueError('当前代码要求 multiscale_satread_v3 配置')
-    if value['training_objective_version'] != 'multiscale_protection_v2':
+    if value['training_objective_version'] != 'multiscale_protection_v3':
         raise ValueError('训练目标版本不一致')
     objective_values = [*value['class_weights'], value['lambda_protection'],
                         value['protection_tolerance'], value['kernel_l2'], value['brightness_delta'],

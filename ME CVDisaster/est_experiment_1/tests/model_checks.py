@@ -5,7 +5,7 @@ import pytest
 import tensorflow as tf
 
 from common import ROOT, configuration, read_json
-from dataset import make_dataset
+from dataset import augment, make_dataset
 from evaluate import parameter_fingerprint
 from models import build_model, compile_model, output_names, parameter_variables, prediction_model
 from training import AccumulatingModel, Checkpoints, configure_devices, moderate_protection
@@ -130,6 +130,29 @@ def test_real_dataloader_conditions_and_training_epochs(real_model):
     resumed_x, resumed_y = next(iter(resumed))
     np.testing.assert_array_equal(first[1][0]['ground'], resumed_x['ground'])
     np.testing.assert_array_equal(first[1][1]['final'], resumed_y['final'])
+
+
+def test_real_horizontal_flip_preserves_pixels_and_repeats():
+    settings = configuration()
+    settings.update(brightness_delta=0.0, contrast_lower=1.0, contrast_upper=1.000001)
+    cases = read_json(ROOT / '.local-cache/model-validation-data/cases-local-20261124.json')
+    settings['data_root'] = cases['data_root']
+    inputs, _ = real_inputs(cases, settings)
+    sample_id = int(cases['targets'][0]['sample_id'])
+    for modality, name in enumerate(('ground', 'satellite')):
+        image = inputs[name][0]
+        flipped = tf.image.flip_left_right(image)
+        outcomes = []
+        for epoch in range(16):
+            result = augment(image, sample_id, epoch, settings, modality)
+            repeated = augment(image, sample_id, epoch, settings, modality)
+            np.testing.assert_array_equal(result, repeated)
+            if np.allclose(result, image, atol=1e-3):
+                outcomes.append(0)
+            else:
+                np.testing.assert_allclose(result, flipped, atol=1e-3)
+                outcomes.append(1)
+        assert set(outcomes) == {0, 1}
 
 
 def test_real_training_validation_and_checkpoint(real_model, tmp_path_factory):

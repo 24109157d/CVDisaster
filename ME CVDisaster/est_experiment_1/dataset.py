@@ -19,9 +19,10 @@ def augment(image, sample_id, epoch, settings, modality):
     seed = tf.constant([settings['seed'] + modality, 0], tf.int32)
     seed = tf.random.experimental.stateless_fold_in(seed, tf.cast(tf.math.floormod(sample_id, 2147483647), tf.int32))
     seed = tf.random.experimental.stateless_fold_in(seed, tf.cast(epoch, tf.int32))
-    seeds = tf.random.experimental.stateless_split(seed, 2)
-    image = tf.image.stateless_random_brightness(image, settings['brightness_delta'] * 255, seeds[0])
-    image = tf.image.stateless_random_contrast(image, settings['contrast_lower'], settings['contrast_upper'], seeds[1])
+    seeds = tf.random.experimental.stateless_split(seed, 3)
+    image = tf.image.stateless_random_flip_left_right(image, seeds[0])
+    image = tf.image.stateless_random_brightness(image, settings['brightness_delta'] * 255, seeds[1])
+    image = tf.image.stateless_random_contrast(image, settings['contrast_lower'], settings['contrast_upper'], seeds[2])
     return tf.clip_by_value(image, 0.0, 255.0)
 
 

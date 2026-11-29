@@ -1,4 +1,5 @@
 import argparse
+import gc
 from pathlib import Path
 
 import numpy as np
@@ -16,22 +17,22 @@ from dataset import read_split
 SCALES = (0.01, 0.1, 1.0, 10.0)
 
 
-def encoder(settings):
+def encoder(settings, shape):
     if sha256(settings['initial_weights']) != settings['initial_sha256']:
         raise ValueError('ConvNeXt-Tiny 权重指纹不一致')
     backbone = tf.keras.applications.ConvNeXtTiny(include_top=False, include_preprocessing=True,
-        weights=settings['initial_weights'], input_shape=(224, 224, 3), pooling='avg')
+        weights=settings['initial_weights'], input_shape=(*shape, 3), pooling='avg')
     backbone.trainable = False
     return backbone
 
 
-def extract(backbone, rows, root, modality, batch_size):
+def extract(backbone, rows, root, modality, shape, batch_size):
     paths = [image_path(root, row[modality]) for row in rows]
     data = tf.data.Dataset.from_tensor_slices(paths)
 
     def load(path):
         image = tf.io.decode_png(tf.io.read_file(path), channels=3)
-        return tf.image.resize(tf.cast(image, tf.float32), (224, 224))
+        return tf.image.resize(tf.cast(image, tf.float32), shape)
 
     data = data.map(load, num_parallel_calls=4).batch(batch_size).prefetch(1)
     chunks = [backbone(images, training=False).numpy() for images in data]
@@ -83,16 +84,21 @@ def main():
     if set(row['sequence'] for row in train) & set(row['sequence'] for row in validation):
         raise ValueError('训练与验证的 Sequence 存在交集')
     output = new_directory(args.output)
-    backbone = encoder(settings)
     result = {'manifest_sha256': sha256(args.manifest / 'manifest.json'),
               'weights_sha256': settings['initial_sha256'], 'seed': settings['seed'],
-              'resolution': [224, 224], 'counts': {'train': len(train), 'validation': len(validation)}}
+              'resolution': {'ground': [224, 448], 'satellite': [224, 224]},
+              'counts': {'train': len(train), 'validation': len(validation)}}
     features = {}
     for modality in ('ground', 'satellite'):
+        shape = tuple(result['resolution'][modality])
+        backbone = encoder(settings, shape)
         for split, rows in (('train', train), ('validation', validation)):
-            values = extract(backbone, rows, settings['data_root'], modality, args.batch_size)
+            values = extract(backbone, rows, settings['data_root'], modality, shape, args.batch_size)
             features[(split, modality)] = values
             np.save(output / f'{split}_{modality}.npy', values)
+        tf.keras.backend.clear_session()
+        del backbone
+        gc.collect()
     train_labels = np.array([int(row['label']) for row in train])
     validation_labels = np.array([int(row['label']) for row in validation])
     groups = np.array([row['sequence'] for row in train])

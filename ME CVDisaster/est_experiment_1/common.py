@@ -69,9 +69,9 @@ def new_directory(path):
 
 def configuration(path=ROOT / 'config.json'):
     value = read_json(path)
-    if value['architecture_version'] != 'multiscale_satread_v1':
-        raise ValueError('当前代码要求 multiscale_satread_v1 配置')
-    if value['training_objective_version'] != 'multiscale_protection_v1':
+    if value['architecture_version'] != 'multiscale_satread_v2':
+        raise ValueError('当前代码要求 multiscale_satread_v2 配置')
+    if value['training_objective_version'] != 'multiscale_protection_v2':
         raise ValueError('训练目标版本不一致')
     objective_values = [*value['class_weights'], value['lambda_protection'],
                         value['protection_tolerance'], value['kernel_l2'], value['brightness_delta'],
@@ -104,6 +104,8 @@ def configuration(path=ROOT / 'config.json'):
     if (value['dimension'] <= 0 or value['heads'] <= 0 or value['attention_dimension'] <= 0
             or value['attention_dimension'] % value['heads'] or value['stage_dimension'] < 2):
         raise ValueError('特征维度或 attention heads 无效')
+    if not math.isfinite(value['lambda_satellite']) or value['lambda_satellite'] <= 0:
+        raise ValueError('独立卫星监督权重必须为有限正数')
     if min(value['lambda_base'], value['lambda_context'], value['lambda_ordinal']) < 0:
         raise ValueError('辅助监督权重不能小于零')
     if value['ground_shape'] != [512, 1024, 3] or value['satellite_shape'] != [512, 512, 3]:

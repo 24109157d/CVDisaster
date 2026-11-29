@@ -6,6 +6,7 @@ from pathlib import Path
 from common import (ROOT, check_manifest_settings, configuration, load_manifest, new_directory,
                     read_json, require_compute_node, write_json)
 from analysis import primary_comparisons
+from models import VARIANTS
 
 
 def execute(script, *arguments):
@@ -31,11 +32,11 @@ def main():
     check_manifest_settings(settings, load_manifest(args.manifest))
     output = new_directory(args.output)
     seed = settings['seed']
-    for variant in ('full',):
+    for variant in VARIANTS:
         execute('verify_model.py', '--config', args.config, '--cases', args.cases, '--variant', variant,
                 '--output', args.verification_output / variant, '--gpus', args.gpus)
     runs = {}
-    for variant in ('full',):
+    for variant in VARIANTS:
         directory = new_directory(output / variant / str(seed))
         config = directory / 'config.json'
         write_json(config, settings)

@@ -124,6 +124,10 @@ def test_prediction_column_and_single_model_comparisons(tmp_path):
     assert len(main) == 5
     assert main[0]['name'] == 'satellite_residual_net_benefit'
     assert main[0]['right']['prediction_column'] == 'base_prediction'
+    current = primary_comparisons({'full': [str(path)], 'no_satellite': [str(path)]},
+                                   schema='multiscale_satread_v2')
+    assert len(current) == 6
+    assert current[-1]['name'] == 'trained_satellite_contribution'
 
 
 def test_trained_satellite_comparison_real_predictions(tmp_path):

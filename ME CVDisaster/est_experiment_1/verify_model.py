@@ -19,6 +19,8 @@ def real_inputs(cases, settings, variant='full', index=0):
     target = cases['targets'][index]
     result = {}
     for name, shape in (('ground', settings['ground_shape']), ('satellite', settings['satellite_shape'])):
+        if variant == 'no_satellite' and name == 'satellite':
+            continue
         image = tf.io.decode_png(tf.io.read_file(image_path(cases['data_root'], target[name])), channels=3)
         result[name] = tf.image.resize(image, shape[:2])[None]
     return result, int(target['label'])
@@ -69,26 +71,34 @@ def main(argv=None):
         functional = build_model(settings, args.variant)
         model = AccumulatingModel(functional, len(cases['targets']), microbatch=settings['microbatch_per_replica'])
         compile_model(model, settings, 1)
-    x, label = real_inputs(cases, settings)
+    x, label = real_inputs(cases, settings, args.variant)
     observed = model(x, training=False)
     np.testing.assert_allclose(observed['base'], observed['final'], atol=1e-7)
-    gate = model.get_layer('satellite_gate')
-    gate.progress.assign(settings['gate_full_epoch'])
-    other, _ = real_inputs(cases, settings, index=1)
-    np.testing.assert_allclose(model(x)['base'], model({**x, 'satellite': other['satellite']})['base'], atol=1e-7)
-    checks = ['real_image_forward', 'warmup_identity', 'base_satellite_independence']
-    actual = [real_inputs(cases, settings, index=i) for i in range(len(cases['targets']))]
+    checks = ['real_image_forward', 'warmup_identity']
+    gate_states = set()
+    if args.variant == 'full':
+        gate = model.get_layer('satellite_gate')
+        gate.progress.assign(settings['gate_full_epoch'])
+        gate_states.add(gate.progress.ref())
+        other, _ = real_inputs(cases, settings, index=1)
+        np.testing.assert_allclose(model(x)['base'], model({**x, 'satellite': other['satellite']})['base'], atol=1e-7)
+        checks.append('base_satellite_independence')
+    else:
+        assert set(model.input) == {'ground'}
+        assert 'sat' not in {layer.name for layer in model.layers}
+        checks.append('ground_only_inputs_and_parameters')
+    actual = [real_inputs(cases, settings, args.variant, index=i) for i in range(len(cases['targets']))]
     batch_x = {key: tf.concat([item[0][key] for item in actual], 0) for key in x}
     batch_y = {name: tf.constant([item[1] for item in actual], tf.int64) for name in model.output}
     before = {v.ref(): v.numpy().copy() for v in parameter_variables(model)}
     logs = model.train_on_batch(batch_x, batch_y, return_dict=True)
     if not np.isfinite(list(logs.values())).all():
         raise ValueError('真实 SGD 指标包含非有限数值')
-    for name in ('svi', 'sat'):
+    for name in (('svi', 'sat') if args.variant == 'full' else ('svi',)):
         if not any(not np.array_equal(before[v.ref()], v.numpy()) for v in model.get_layer(name).trainable_variables):
             raise ValueError(f'{name} 编码器没有更新')
     for v in parameter_variables(model):
-        if v.ref() not in {item.ref() for item in model.trainable_variables} and v.name != gate.progress.name:
+        if v.ref() not in {item.ref() for item in model.trainable_variables} | gate_states:
             np.testing.assert_array_equal(before[v.ref()], v.numpy())
     if args.gpus:
         for v in model.trainable_variables:

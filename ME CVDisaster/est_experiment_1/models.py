@@ -6,13 +6,13 @@ from keras.applications.convnext import LayerScale
 from common import sha256
 
 
-VARIANTS = ('full',)
+VARIANTS = ('full', 'no_satellite')
 
 
 def output_names(variant='full'):
     if variant not in VARIANTS:
         raise ValueError(f'未知模型: {variant}')
-    return ('base', 'final', 'context_aux')
+    return ('base', 'final', 'context_aux', 'satellite_aux') if variant == 'full' else ('base', 'final')
 
 
 class PrecisionLayerScale(LayerScale):
@@ -140,14 +140,21 @@ class SatelliteContext(tf.keras.layers.Layer):
     def __init__(self, settings, **kwargs):
         super().__init__(dtype='float32', **kwargs)
         self.norm = tf.keras.layers.LayerNormalization(epsilon=1e-5, dtype='float32')
+        self.global_projection = tf.keras.layers.Dense(settings['dimension'], dtype='float32',
+            kernel_initializer=tf.keras.initializers.GlorotUniform(seed=settings['seed'] + 310))
+        self.global_norm = tf.keras.layers.LayerNormalization(epsilon=1e-5, dtype='float32')
+        self.context_norm = tf.keras.layers.LayerNormalization(epsilon=1e-5, dtype='float32')
         self.reader = tf.keras.layers.MultiHeadAttention(settings['heads'],
             settings['attention_dimension'] // settings['heads'], output_shape=settings['dimension'], dtype='float32')
 
     def call(self, inputs, training=None):
         ground, satellite = inputs
-        result, scores = self.reader(ground[:, None], self.norm(satellite), training=training,
+        tokens = self.norm(satellite)
+        # 独立卫星摘要提供直接监督，区域读取补充当前街景所需的信息。
+        global_summary = self.global_norm(self.global_projection(tf.reduce_mean(tokens, axis=1)))
+        result, scores = self.reader(ground[:, None], tokens, training=training,
                                      return_attention_scores=True)
-        return result[:, 0], scores[:, :, 0]
+        return self.context_norm(tf.cast(result[:, 0], tf.float32) + global_summary), scores[:, :, 0], global_summary
 
 
 class UncertaintyGate(tf.keras.layers.Layer):
@@ -231,12 +238,23 @@ def build_model(settings, variant='full'):
     inputs = {'ground': tf.keras.Input(settings['ground_shape'], name='ground'),
               'satellite': tf.keras.Input(settings['satellite_shape'], name='satellite')}
     ground_encoder = Encoder(settings['ground_shape'], settings, settings['ground_trainable_from_stage'], name='svi')
-    satellite_encoder = Encoder(settings['satellite_shape'], settings, settings['satellite_trainable_from_stage'], name='sat')
     ground = GroundSummary(settings, name='ground_summary')(ground_encoder(inputs['ground']))
-    tokens = SatelliteTokens(settings, name='satellite_tokens')(satellite_encoder(inputs['satellite']))
-    context, attention = SatelliteContext(settings, name='satellite_context')([ground, tokens])
     base_logits = classifier('ground_classifier', settings['seed'] + 400)(ground)
     base = tf.keras.layers.Softmax(dtype='float32', name='base')(base_logits)
+    if variant == 'no_satellite':
+        final = tf.keras.layers.Activation('linear', dtype='float32', name='final')(base)
+        model = tf.keras.Model({'ground': inputs['ground']}, {'base': base, 'final': final}, name='multiscale_ground')
+        model.gate_names = ()
+        model.backbone_multipliers = {v.ref(): settings['ground_gradient_multiplier']
+                                      for v in ground_encoder.trainable_variables}
+        model.diagnostics = {}
+        assign_kernel_refs(model)
+        return model
+    satellite_encoder = Encoder(settings['satellite_shape'], settings, settings['satellite_trainable_from_stage'], name='sat')
+    tokens = SatelliteTokens(settings, name='satellite_tokens')(satellite_encoder(inputs['satellite']))
+    context, attention, satellite_summary = SatelliteContext(settings, name='satellite_context')([ground, tokens])
+    satellite_aux = tf.keras.layers.Softmax(dtype='float32', name='satellite_aux')(
+        classifier('satellite_classifier', settings['seed'] + 430)(satellite_summary))
     context_aux = tf.keras.layers.Softmax(dtype='float32', name='context_aux')(
         classifier('context_classifier', settings['seed'] + 410)(context))
     product = tf.keras.layers.Multiply(dtype='float32')([ground, context])
@@ -248,11 +266,20 @@ def build_model(settings, variant='full'):
     correction = tf.keras.layers.Multiply(dtype='float32')([gate, bounded])
     logits = tf.keras.layers.Add(dtype='float32')([base_logits, correction])
     final = tf.keras.layers.Softmax(dtype='float32', name='final')(logits)
-    model = tf.keras.Model(inputs, {'base': base, 'final': final, 'context_aux': context_aux}, name='multiscale_satread')
+    model = tf.keras.Model(inputs, {'base': base, 'final': final, 'context_aux': context_aux,
+                                   'satellite_aux': satellite_aux}, name='multiscale_satread')
     model.gate_names = ('satellite_gate',)
     model.backbone_multipliers = {
         **{v.ref(): settings['ground_gradient_multiplier'] for v in ground_encoder.trainable_variables},
         **{v.ref(): settings['satellite_gradient_multiplier'] for v in satellite_encoder.trainable_variables}}
+    assign_kernel_refs(model)
+    model.diagnostics = {'satellite_gate_value': gate, 'satellite_gate_raw': raw,
+        'satellite_attention_entropy': -tf.reduce_mean(tf.reduce_sum(
+            attention * tf.math.log(tf.clip_by_value(attention, 1e-7, 1)), -1), -1, keepdims=True)}
+    return model
+
+
+def assign_kernel_refs(model):
     trainable = {v.ref() for v in model.trainable_variables}
     kernels = set()
     for layer in model.submodules:
@@ -261,10 +288,6 @@ def build_model(settings, variant='full'):
         elif hasattr(layer, 'kernel'):
             kernels.add(layer.kernel.ref())
     model.kernel_refs = frozenset(kernels & trainable)
-    model.diagnostics = {'satellite_gate_value': gate, 'satellite_gate_raw': raw,
-        'satellite_attention_entropy': -tf.reduce_mean(tf.reduce_sum(
-            attention * tf.math.log(tf.clip_by_value(attention, 1e-7, 1)), -1), -1, keepdims=True)}
-    return model
 
 
 def prediction_model(model):
@@ -296,12 +319,14 @@ def compile_model(model, settings, steps):
     for name in model.gate_names:
         model.get_layer(name).steps_per_epoch = steps
     losses = {name: ClassificationLoss(settings['lambda_ordinal'] if name == 'final' else 0,
-        settings['ordinal_boundary_weights'], settings['class_weights']) for name in output_names()}
+        settings['ordinal_boundary_weights'], settings['class_weights']) for name in model.output}
     metrics = {name: [tf.keras.metrics.SparseCategoricalAccuracy(name='accuracy')] for name in losses}
     for name in ('base', 'final'):
         metrics[name] += [ModerateMetric('recall'), ModerateMetric('f1')]
     optimizer = tf.keras.optimizers.SGD(WarmUpCosine(settings, steps))
     if settings['precision_policy'] == 'mixed_float16':
         optimizer = tf.keras.mixed_precision.LossScaleOptimizer(optimizer, dynamic=False, initial_scale=settings['loss_scale'])
+    weights = {'base': settings['lambda_base'], 'final': 1.0, 'context_aux': settings['lambda_context'],
+               'satellite_aux': settings['lambda_satellite']}
     model.compile(optimizer=optimizer, loss=losses,
-        loss_weights={'base': settings['lambda_base'], 'final': 1.0, 'context_aux': settings['lambda_context']}, metrics=metrics)
+        loss_weights={name: weights[name] for name in losses}, metrics=metrics)

@@ -42,8 +42,9 @@ def make_dataset(directory, split, settings, variant, batch_size, condition='pai
         raise ValueError('训练增强只允许用于正确配对的训练集合')
     satellite_rows = [rows[index] for index in wrong_permutation(len(rows), condition_seed)] if condition == 'wrong' else rows
     payload = {'ground': tf.constant([image_path(settings['data_root'], row['ground']) for row in rows]),
-               'satellite': tf.constant([image_path(settings['data_root'], row['satellite']) for row in satellite_rows]),
                'sample_id': tf.constant([int(row['sample_id']) for row in rows], tf.int64)}
+    if variant == 'full':
+        payload['satellite'] = tf.constant([image_path(settings['data_root'], row['satellite']) for row in satellite_rows])
     labels = tf.constant([int(row['label']) for row in rows], tf.int64)
 
     def load(path, shape):
@@ -52,6 +53,11 @@ def make_dataset(directory, split, settings, variant, batch_size, condition='pai
     def decode(index, epoch):
         sample_id = tf.gather(payload['sample_id'], index)
         result = {'ground': load(tf.gather(payload['ground'], index), settings['ground_shape'])}
+        if variant == 'no_satellite':
+            if training:
+                result['ground'] = augment(result['ground'], sample_id, epoch, settings, 0)
+            label = tf.gather(labels, index)
+            return result, {name: label for name in names}
         if condition in ('noise', 'gaussian'):
             generator = noise_image if condition == 'noise' else gaussian_image
             satellite = tf.numpy_function(lambda item: generator(item, condition_seed, settings['satellite_shape']),

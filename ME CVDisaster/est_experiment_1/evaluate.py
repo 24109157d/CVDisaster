@@ -85,6 +85,8 @@ def main(argv=None):
     targets = read_split(args.manifest, 'test')
     conditions = [('paired', 42), ('zero', 42)] + [
         (condition, seed) for condition in ('wrong', 'noise', 'gaussian') for seed in range(42, 47)]
+    if run['variant'] == 'no_satellite':
+        conditions = [('paired', 42)]
     records, summary, paired = [], {}, None
     started = time.monotonic()
     for condition, seed in conditions:
@@ -101,14 +103,18 @@ def main(argv=None):
         key = f'{condition}_{seed}'
         summary[key] = metrics(labels, final)
         summary[key]['base'] = metrics(labels, base)
-        summary[key]['context_aux'] = metrics(labels, observed['context_aux'])
+        if 'context_aux' in observed:
+            summary[key]['context_aux'] = metrics(labels, observed['context_aux'])
+        if 'satellite_aux' in observed:
+            summary[key]['satellite_aux'] = metrics(labels, observed['satellite_aux'])
         summary[key]['satellite_net_benefit'] = correction_metrics(labels, base, final)
         summary[key]['satellite_input_diagnostic'] = {
             'changed_predictions': int(np.count_nonzero(final.argmax(axis=1) != paired.argmax(axis=1))),
             'maximum_probability_change': float(np.abs(final - paired).max()),
             'mean_probability_change': float(np.abs(final - paired).mean())}
-        summary[key]['routing_by_class'] = {str(label): observed['satellite_gate_value'][labels == label].mean(axis=0).tolist()
-                                           for label in range(3) if np.any(labels == label)}
+        if 'satellite_gate_value' in observed:
+            summary[key]['routing_by_class'] = {str(label): observed['satellite_gate_value'][labels == label].mean(axis=0).tolist()
+                                               for label in range(3) if np.any(labels == label)}
         permutation = wrong_permutation(len(rows), seed) if condition == 'wrong' else np.arange(len(rows))
         for index, row in enumerate(rows):
             noise_hash = ''
@@ -125,9 +131,14 @@ def main(argv=None):
                 'prediction': int(final[index].argmax()), 'base_prediction': int(base[index].argmax()),
                 **{f'p{c}': float(final[index, c]) for c in range(3)},
                 **{f'base_p{c}': float(base[index, c]) for c in range(3)},
-                **{f'context_aux_p{c}': float(observed['context_aux'][index, c]) for c in range(3)},
-                **{f'satellite_gate_{c}': float(observed['satellite_gate_value'][index, c]) for c in range(3)},
-                'satellite_attention_entropy': float(observed['satellite_attention_entropy'][index, 0])})
+                **({f'satellite_aux_p{c}': float(observed['satellite_aux'][index, c]) for c in range(3)}
+                   if 'satellite_aux' in observed else {}),
+                **({f'context_aux_p{c}': float(observed['context_aux'][index, c]) for c in range(3)}
+                   if 'context_aux' in observed else {}),
+                **({f'satellite_gate_{c}': float(observed['satellite_gate_value'][index, c]) for c in range(3)}
+                   if 'satellite_gate_value' in observed else {}),
+                **({'satellite_attention_entropy': float(observed['satellite_attention_entropy'][index, 0])}
+                   if 'satellite_attention_entropy' in observed else {})})
         print('EVALUATED', key, summary[key]['accuracy'], flush=True)
     if parameter_fingerprint(model) != before or sha256(checkpoint) != run['selected_sha256']:
         raise ValueError('评价期间模型权重发生变化')

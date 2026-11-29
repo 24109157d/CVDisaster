@@ -1,7 +1,7 @@
 {
   "experiment": "est_experiment_1",
-  "architecture_version": "multiscale_satread_v1",
-  "training_objective_version": "multiscale_protection_v1",
+  "architecture_version": "multiscale_satread_v2",
+  "training_objective_version": "multiscale_protection_v2",
   "class_weights": [1.0, 1.25, 1.0],
   "lambda_protection": 1.0,
   "protection_tolerance": 0.02,
@@ -44,6 +44,7 @@
   "lambda_ordinal": 0.2,
   "ordinal_boundary_weights": [1.0, 1.0],
   "lambda_context": 0.1,
+  "lambda_satellite": 0.5,
   "seed": 626,
   "bootstrap_repetitions": 10000
 }

@@ -12,20 +12,20 @@ from training import AccumulatingModel, Checkpoints, configure_devices, moderate
 from verify_model import real_inputs
 
 
-@pytest.fixture(scope='module', params=('float32', 'mixed_float16'))
+@pytest.fixture(scope='module', params=(('float32', 'full'), ('mixed_float16', 'full'), ('float32', 'no_satellite')))
 def real_model(request):
     settings = configuration()
-    settings['precision_policy'] = request.param
-    if request.param == 'mixed_float16':
+    settings['precision_policy'], variant = request.param
+    if settings['precision_policy'] == 'mixed_float16' or variant == 'no_satellite':
         settings['ground_shape'], settings['satellite_shape'] = [64, 128, 3], [64, 64, 3]
     cases = read_json(ROOT / '.local-cache/model-validation-data/cases-local-20261124.json')
     settings.update(initial_weights=cases['weights'], data_root=cases['data_root'])
     tf.keras.utils.set_random_seed(settings['seed'])
     strategy = configure_devices(0)
     with strategy.scope():
-        functional = build_model(settings)
+        functional = build_model(settings, variant)
         frozen = []
-        for name in ('svi', 'sat'):
+        for name in (('svi', 'sat') if variant == 'full' else ('svi',)):
             encoder = functional.get_layer(name).backbone
             frozen += [v for layer in encoder.layers if not layer.trainable for v in layer.weights]
             # CPU 反向检查保留末端归一化和新增层，完整卷积训练需要计算节点。
@@ -34,7 +34,7 @@ def real_model(request):
             encoder.layers[-1].trainable = True
         model = AccumulatingModel(functional, samples=3, microbatch=1)
         compile_model(model, settings, 1)
-    inputs, label = real_inputs(cases, settings)
+    inputs, label = real_inputs(cases, settings, variant)
     yield model, settings, cases, inputs, label, frozen
     tf.keras.backend.clear_session()
     gc.collect()
@@ -42,6 +42,10 @@ def real_model(request):
 
 def test_real_multiscale_shapes_and_single_encoding(real_model):
     model, settings, _, inputs, _, _ = real_model
+    if set(model.input) == {'ground'}:
+        assert 'sat' not in {layer.name for layer in model.layers}
+        assert not model.gate_names
+        return
     assert set(model.input) == {'ground', 'satellite'}
     for name, shape in (('svi', settings['ground_shape']), ('sat', settings['satellite_shape'])):
         encoder = model.get_layer(name)
@@ -58,6 +62,12 @@ def test_real_multiscale_shapes_and_single_encoding(real_model):
 
 def test_real_probability_gate_and_satellite_replacement(real_model):
     model, settings, cases, inputs, _, _ = real_model
+    if set(model.input) == {'ground'}:
+        observed = model(inputs, training=False)
+        np.testing.assert_array_equal(observed['base'], observed['final'])
+        assert set(observed) == set(output_names('no_satellite'))
+        np.testing.assert_allclose(tf.reduce_sum(observed['final'], -1), [1.0], atol=1e-6)
+        return
     gate = model.get_layer('satellite_gate')
     gate.progress.assign(0)
     before = model(inputs, training=False)
@@ -68,6 +78,15 @@ def test_real_probability_gate_and_satellite_replacement(real_model):
     observed = model(inputs, training=False)
     replaced = model({**inputs, 'satellite': other['satellite']}, training=False)
     np.testing.assert_allclose(observed['base'], replaced['base'], atol=1e-7)
+    changed_ground = model({**inputs, 'ground': other['ground']}, training=False)
+    np.testing.assert_allclose(observed['satellite_aux'], changed_ground['satellite_aux'], atol=1e-7)
+    # 使用真实图片检查独立卫星监督能传递到卫星编码器。
+    with tf.GradientTape() as tape:
+        prediction = model(inputs, training=False)['satellite_aux']
+        loss = -tf.math.log(prediction[0, int(cases['targets'][0]['label'])])
+    gradients = tape.gradient(loss, model.get_layer('sat').trainable_variables)
+    assert all(value is not None for value in gradients)
+    assert any(float(tf.norm(value)) > 0 for value in gradients)
     for probability in observed.values():
         assert probability.shape == (1, 3)
         assert np.isfinite(probability.numpy()).all()
@@ -85,17 +104,18 @@ def test_real_probability_gate_and_satellite_replacement(real_model):
 def test_real_dataloader_conditions_and_training_epochs(real_model):
     model, settings, cases, _, _, _ = real_model
     ids = [item['sample_id'] for item in cases['targets']]
+    variant = 'full' if 'satellite' in model.input else 'no_satellite'
     for condition in ('paired', 'wrong', 'noise', 'gaussian', 'zero'):
-        data, rows = make_dataset(cases['manifest'], 'train', settings, 'full', 3,
+        data, rows = make_dataset(cases['manifest'], 'train', settings, variant, 3,
                                   condition=condition, sample_ids=ids)
         x, y = next(iter(data))
         assert set(x) == set(model.input)
-        assert set(y) == set(output_names())
+        assert set(y) == set(output_names(variant))
         np.testing.assert_array_equal(y['final'], [int(row['label']) for row in rows])
-        assert np.isfinite(x['satellite'].numpy()).all()
-    first, _ = make_dataset(cases['manifest'], 'train', settings, 'full', 3, sample_ids=ids,
+        assert all(np.isfinite(value.numpy()).all() for value in x.values())
+    first, _ = make_dataset(cases['manifest'], 'train', settings, variant, 3, sample_ids=ids,
                             training=True, start_epoch=0, end_epoch=2)
-    second, _ = make_dataset(cases['manifest'], 'train', settings, 'full', 3, sample_ids=ids,
+    second, _ = make_dataset(cases['manifest'], 'train', settings, variant, 3, sample_ids=ids,
                              training=True, start_epoch=0, end_epoch=2)
     first, second = list(first), list(second)
     assert len(first) == len(second) == 2
@@ -105,7 +125,7 @@ def test_real_dataloader_conditions_and_training_epochs(real_model):
             assert 0 <= float(tf.reduce_min(x[name])) <= float(tf.reduce_max(x[name])) <= 255
         np.testing.assert_array_equal(y['final'], other_y['final'])
     assert not np.array_equal(first[0][0]['ground'], first[1][0]['ground'])
-    resumed, _ = make_dataset(cases['manifest'], 'train', settings, 'full', 3, sample_ids=ids,
+    resumed, _ = make_dataset(cases['manifest'], 'train', settings, variant, 3, sample_ids=ids,
                               training=True, start_epoch=1, end_epoch=2)
     resumed_x, resumed_y = next(iter(resumed))
     np.testing.assert_array_equal(first[1][0]['ground'], resumed_x['ground'])
@@ -127,7 +147,8 @@ def test_real_training_validation_and_checkpoint(real_model, tmp_path_factory):
         assert name in logs
     assert logs['kernel_l2_loss'] > 0
     output = tmp_path_factory.mktemp('c')
-    config = {'settings': settings, 'variant': 'full', 'optimizer_steps_per_epoch': 1, 'stop_epoch': 1}
+    variant = 'full' if 'satellite' in model.input else 'no_satellite'
+    config = {'settings': settings, 'variant': variant, 'optimizer_steps_per_epoch': 1, 'stop_epoch': 1}
     callback = Checkpoints(model, output, config, selection=False)
     callback.on_epoch_end(0, logs)
     expected = parameter_fingerprint(model)

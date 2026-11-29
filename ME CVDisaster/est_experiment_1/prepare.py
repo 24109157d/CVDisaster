@@ -4,7 +4,7 @@ from pathlib import Path, PurePosixPath
 
 import numpy as np
 import pandas as pd
-from pyproj import Geod, Transformer
+from pyproj import Transformer
 from scipy.sparse import csr_matrix
 from scipy.sparse.csgraph import connected_components
 from sklearn.model_selection import GroupShuffleSplit
@@ -57,30 +57,6 @@ def validation_split(frame, seed, fraction=0.2):
         if set(frame.iloc[indices]['label']) != {0, 1, 2}:
             raise ValueError('训练或验证集合缺少类别，需重新审查固定划分')
     return frame.iloc[train].copy(), frame.iloc[validation].copy()
-
-
-def neighbors(frame, settings):
-    geod = Geod(ellps='WGS84')
-    rows = []
-    for _, target in frame.iterrows():
-        candidates = frame[(frame['sequence'] == target['sequence'])
-                           & (frame['sample_id'] != target['sample_id'])].copy()
-        dt = candidates['timestamp'].to_numpy() - target['timestamp']
-        _, _, distance = geod.inv(np.full(len(candidates), target['longitude']),
-                                  np.full(len(candidates), target['latitude']),
-                                  candidates['longitude'].to_numpy(), candidates['latitude'].to_numpy())
-        candidates['distance'] = distance
-        candidates['delta_time'] = dt
-        candidates['abs_time'] = np.abs(dt)
-        valid = (distance <= settings['radius_m']) & (np.abs(dt) <= settings['time_seconds'])
-        if settings['past_only']:
-            valid &= dt <= 0
-        candidates = candidates[valid].sort_values(['distance', 'abs_time', 'sample_id'])
-        for rank, (_, neighbor) in enumerate(candidates.head(settings['neighbors']).iterrows()):
-            rows.append({'sample_id': target['sample_id'], 'neighbor_id': neighbor['sample_id'],
-                         'rank': rank, 'distance_m': float(neighbor['distance']),
-                         'delta_seconds': float(neighbor['delta_time'])})
-    return rows
 
 
 def spatial_groups(frame):

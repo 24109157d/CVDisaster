@@ -1,49 +1,51 @@
-# EST experiment 1
+# EST 实验
 
-## 模型与输入
+主模型为两个独立的 GCViT-Tiny 编码器。街景特征与卫星特征直接连接，经过 Dense(64, LeakyReLU)、Dropout(0.2)、Dense(3, softmax) 输出损伤类别。全部编码层参与训练。
 
-模型使用 ConvNeXt-Tiny，结构标识为 `multiscale_satread_v5`，训练目标标识为 `multiscale_protection_v4`。完整模型输入当前街景 512×1024 和正确配对卫星 512×512，输出 Minor、Moderate、Severe 概率。`full` 与独立街景对照 `no_satellite` 分别训练，训练种子为 626。
+## 模型与训练
 
-街景和卫星各自拥有一个 ImageNet 编码器，各执行一次图像编码。模型读取 EST 输入产生的特征。
+采用原复现的官方 ImageNet 权重、街景 512×1024、卫星 512×512、原始 0—255 输入、普通交叉熵、SGD、batch size 12、200 epoch 预算。学习率从 0.001 在 10 个更新步骤内增加至 0.01，随后按照 cosine 下降。数据顺序固定。
 
-1. 街景 Stage 4 全局平均特征形成主路径。Stage 2、3、4 分别投影到 128 维并执行 gated attention pooling，连接后作为可学习的增量；合成 256 维目标特征和 Base 预测。
-2. 卫星使用 Stage 3 的 32×32 个区域和 Stage 4 池化后的 8×8 个区域，共 1,088 个 Tokens。街景目标向量通过单个 Query 读取卫星区域，使用两个 Heads，每个 Head 64 维，输出 256 维条件证据。
-3. 街景、条件证据及逐通道乘积产生分类修正：`z_final = z_base + g * 2*tanh(delta)`。逐类别门控使用停止梯度的 Base 预测熵和联合视觉特征；第 2—5 轮逐渐释放。
-4. Moderate 类别损失权重为 1.25；有序累计概率损失、Moderate 概率保护和验证候选约束共同参与训练及模型选择。
-5. 卫星 Stage 3 与 Stage 4 的 Tokens 分别使用 gated attention pooling，连接两个尺度的摘要后投影并执行 LayerNorm，产生 SatelliteAux 预测；同一摘要与区域读取结果相加并归一化，作为条件证据。SatelliteAux 的输入独立于街景，监督权重为 0.5。
+保留的数据与评价功能：
 
-## 训练与数据
+- 原复现 seed 626 的 2472/1649 训练与测试名单，检查文件 SHA256。
+- 从训练部分按 Sequence 留出 501 个验证目标；1971 个目标训练并选择 epoch，再使用 2472 个目标重训相同 epoch 数。
+- 完整保存权重、SGD 更新次数、运行配置和源码指纹，支持恢复中断训练。
+- 独立训练 `full`、`ground`、`satellite`；记录逐目标预测、混淆矩阵、Macro-F1、accuracy。
+- 对固定双视角权重执行正确配对、卫星打乱、零输入及两种随机输入检查；按 Sequence 或空间分组计算差值区间。
 
-- 读取复现 EST 作业 4087311 的 seed=626 固定清单，保持 2,472 个训练目标、1,649 个测试目标的内容及顺序。训练集合内部按 Sequence 和 seed=626 划分为 1,971/501。
-- SGD，momentum=0，学习率 0.01，起点 0.001，预热 10 steps，200 epochs cosine 调度。有效 batch size=12，默认每设备 microbatch=2。
-- 街景训练 Stage 2—4，编码器梯度乘以 0.1；卫星训练 Stage 4，编码器梯度乘以 0.03。Stem 和此前阶段冻结。融合层使用完整梯度。
-- 可训练 kernel 使用 `0.5*1e-4*sum(kernel²)`，分类层 Dropout=0.2。训练街景与卫星分别以 0.5 概率水平翻转，亮度变化为 ±0.05×255，对比度为 [0.9,1.1]；验证和测试只使用固定 resize 和模型内预处理。
-- 每轮的数据顺序和增强由 seed、目标 ID、轮次确定。完整轮次恢复能够重新生成相同数据流；Dropout 随机状态没有保存，因此续训不保证逐位相同。
-- 完整模型损失为 `WCE(Final)+0.5 WCE(Base)+0.2 WOrdinalCDF(Final)+0.5 WCE(SatelliteAux)+Protection+L2`，类别权重 `[1,1.25,1]`，有序分界权重 `[1,1]`，保护容忍量 0.02。独立街景模型保留相同街景编码器、分类器及对应损失，Base 与 Final 相同。
-- 选择阶段最多 200 epochs，patience=20。候选轮次的验证 Moderate recall 和 F1 均须达到同轮 Base，然后按 Final accuracy 选择。完整训练集合从 ImageNet 初始化重训选定轮数。选择与重训属于同一个模型设定。
-- 默认 float32。mixed_float16 需明确配置，固定 loss scale=128。
+原复现使用测试集 accuracy 选择权重。这里使用独立验证集选择轮次，因此训练及模型选择过程存在明确差异，完整训练结果需要重新测量。
 
-## 评价
+## 文件
 
-固定同一 checkpoint，执行正确卫星、五份错误卫星、五份均匀噪声、五份 Gaussian Noise 和全零卫星，共 17 个条件。替换随机种子用于评价，训练种子始终为 626。
+- `config.json`：主实验配置。
+- `models.py`、`dataset.py`、`train.py`、`training.py`：模型、输入与训练。
+- `prepare.py`：固定名单与分组。
+- `evaluate.py`、`conditions.py`、`analysis.py`：预测与统计。
+- `probe.py`：编码器 CPU 对照。
+- `verify_model.py`、`tests/`：真实数据运行检查与统计检查。
+- `scripts/probe_cpu.sbatch`：8 CPU、24 GB、4 小时的独立作业。
 
-报告 OA、Macro-F1、各类别 precision/recall/F1、混淆矩阵、NLL，以及 Base→Final 的 Nfixed、Ncorrupted、delta_N。按 Sequence 分组计算差值区间、置换检验和 Holm 校正。Base 属于联合训练的内部预测，不能替代独立训练的单视角实验。
+历史方案、脚本与文档保存在 `.local-cache/retained-20261129-baseline/`。原始日志、结果和检查点保持可读取。该目录被 Git 忽略，等待人工决定是否永久删除。
 
-`no_satellite` 只读取街景图片，分别执行验证选择、重训与一次测试；统计流程报告完整模型相对该独立模型的 accuracy 与 Macro-F1 差值及区间。SatelliteAux 仍参与联合训练，其分支指标用于诊断。研究依据与预设检查见 `docs/卫星贡献研究.md`。
+## 运行
 
-原方法的公平比较需要相同目标集合、预训练来源、输入尺寸、训练预算与 epoch 选择规则。历史测试集合已经参与错误分析，这一事实应随结果报告。当前结构的精度和耗时需要正式训练测量。
+正式训练与评价仅在 Slurm 计算节点执行，使用现有 `cvdisaster_est` 环境。以下命令在本目录执行；`MANIFEST`、`OUTPUT` 指向已核实的数据名单及全新输出目录。
 
-## 文件与运行
+```bash
+python train.py --manifest "$MANIFEST" --output "$OUTPUT/full-select" --variant full --stage select --gpus 2
+python train.py --manifest "$MANIFEST" --output "$OUTPUT/full-refit" --variant full --stage refit --selection-run "$OUTPUT/full-select" --gpus 2
+python evaluate.py --manifest "$MANIFEST" --run "$OUTPUT/full-refit" --output "$OUTPUT/full-evaluation" --gpus 2
+```
 
-- `models.py`：多阶段编码、区域读取、分类、损失和学习率。
-- `frozen_feature_probe.py`：使用固定 ImageNet 特征、训练集合内部的 Sequence 分组交叉验证及独立验证集合，检查卫星信息和联合特征的增益。
-- `dataset.py`、`prepare.py`、`conditions.py`：固定目标清单、图像增强和卫星替换。
-- `training.py`、`train.py`、`pipeline.py`：梯度累计、验证选择、重训、恢复、评价与统计。
-- `evaluate.py`、`analysis.py`：逐目标预测与配对统计。
-- `validation_cases.py`、`verify_model.py`、`tests/`：真实数据验证。
-- `docs/改进方案.md`：方法依据和参数说明；`docs/本机检查记录.md`：验证范围；`docs/运行说明.md`：执行方式。
-- `scripts/submit.sh`、`scripts/run.sbatch`：经用户授权后提交唯一 GPU 作业，在同一作业内完成检查、训练、评价和统计。
-- `scripts/probe_cpu.sbatch`：在超算 CPU 节点执行固定特征信息检查，使用已有数据清单和独立输出目录。
-- `.local-cache/`：本机依赖、真实测试图片、历史结果及编辑前文件，已由 Git 忽略。既有 checkpoint 和历史产物保留。
+街景和卫星单视角使用相同命令及独立目录，分别设置 `--variant ground`、`--variant satellite`。恢复训练时，保持原配置及阶段，使用全新 `--output`，通过 `--resume-from` 指定原训练目录。
 
-当前执行固定特征的超算 CPU 检查，GPU 训练等待 CPU 结果和集中方案审查后提交。
+`analysis.py --run-index runs.json --output "$OUTPUT/statistics"` 读取键为 `full`、`ground`、`satellite` 的 JSON，各值为对应 `predictions.csv` 路径列表。替换卫星实验与独立训练消融分别报告，不能互相代替。
+
+## CPU 编码器对照
+
+`probe.py` 从训练和独立验证名单中分别按类别抽取 90、60 个目标。全部编码器使用相同目标、224×448 街景和 224×224 卫星。比较 `gcvit_raw`、`gcvit_imagenet`、`convnext_imagenet` 三种条件。训练集内部按 Sequence 执行三折选择线性分类器的正则强度。评价街景、卫星和连接特征，并执行五次卫星打乱。
+
+这项检查测量小样本下预训练特征的可用程度，不能证明完整微调后的网络排名。主实验保持 GCViT-Tiny。
+
+脚本使用指定 Git 提交的独立源码目录；不安装依赖、不修改共享环境、不申请 GPU。提交格式为 `sbatch scripts/probe_cpu.sbatch <完整提交号>`。

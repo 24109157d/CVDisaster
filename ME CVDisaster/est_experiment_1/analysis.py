@@ -174,47 +174,22 @@ def paired_group_comparison(left, right, group_column, repetitions=10000, seed=4
             'macro_f1_ci95': None if contrast else np.quantile(f1_bootstrap, [0.025, 0.975]).tolist()}
 
 
-def primary_comparisons(runs, schema='legacy'):
-    if schema not in ('legacy', 'evidence_residual_v2', 'multiscale_satread_v1', 'multiscale_satread_v2', 'multiscale_satread_v3', 'multiscale_satread_v4', 'multiscale_satread_v5'):
+def primary_comparisons(runs, schema='est_concat_v1'):
+    if schema != 'est_concat_v1':
         raise ValueError('预测记录的版本无效')
-    if 'full' not in runs or set(runs) - {'full', 'no_satellite'} or not runs['full']:
-        raise ValueError('当前实验需要 ConvNeXt-Tiny 新融合模型的预测')
-    if schema in ('multiscale_satread_v1', 'multiscale_satread_v2', 'multiscale_satread_v3', 'multiscale_satread_v4', 'multiscale_satread_v5'):
-        comparisons = [{'name': 'satellite_residual_net_benefit', 'family': 'satellite_residual',
-            'left': {'files': runs['full'], 'condition': 'paired'},
-            'right': {'files': runs['full'], 'condition': 'paired', 'prediction_column': 'base_prediction'}}]
-        for condition in ('wrong', 'noise', 'gaussian', 'zero'):
-            comparisons.append({'name': f'{condition}_gap', 'family': 'satellite_replacement',
-                'left': {'files': runs['full'], 'condition': 'paired'},
-                'right': {'files': runs['full'], 'condition': condition}})
-        if 'no_satellite' in runs:
-            if not runs['no_satellite']:
-                raise ValueError('独立街景对照需要完成训练及评价')
-            comparisons.append({'name': 'trained_satellite_contribution', 'family': 'satellite_ablation',
-                'left': {'files': runs['full'], 'condition': 'paired'},
-                'right': {'files': runs['no_satellite'], 'condition': 'paired'}})
-        return comparisons
-    comparisons = [{'name': 'neighbor_net_benefit', 'family': 'neighbor',
-                    'left': {'files': runs['full'], 'condition': 'paired'},
-                    'right': {'files': runs['full'], 'condition': 'paired',
-                              'prediction_column': ('satellite_fused_prediction'
-                                                    if schema == 'evidence_residual_v2' else 'base_prediction')}}]
-    if schema == 'evidence_residual_v2':
-        comparisons.append({'name': 'satellite_residual_net_benefit', 'family': 'satellite_residual',
-                            'left': {'files': runs['full'], 'condition': 'paired',
-                                     'prediction_column': 'satellite_fused_prediction'},
-                            'right': {'files': runs['full'], 'condition': 'paired',
-                                      'prediction_column': 'base_prediction'}})
+    if 'full' not in runs or set(runs) - {'full', 'ground', 'satellite'} or any(not files for files in runs.values()):
+        raise ValueError('需要完整的 EST 评价文件')
+    comparisons = []
     for condition in ('wrong', 'noise', 'gaussian', 'zero'):
         comparisons.append({'name': f'{condition}_gap', 'family': 'satellite_replacement',
                             'left': {'files': runs['full'], 'condition': 'paired'},
                             'right': {'files': runs['full'], 'condition': condition}})
-    if 'no_satellite' in runs:
-        if not runs['no_satellite']:
-            raise ValueError('无卫星消融需要完成训练及评价')
-        comparisons.append({'name': 'trained_satellite_contribution', 'family': 'satellite_ablation',
+    for variant in ('ground', 'satellite'):
+        if variant not in runs:
+            continue
+        comparisons.append({'name': f'full_vs_{variant}', 'family': 'trained_ablation',
                             'left': {'files': runs['full'], 'condition': 'paired'},
-                            'right': {'files': runs['no_satellite'], 'condition': 'paired'}})
+                            'right': {'files': runs[variant], 'condition': 'paired'}})
     return comparisons
 
 
@@ -226,7 +201,7 @@ def main(argv=None):
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--repetitions', type=int, default=10000)
     parser.add_argument('--group', choices=('sequence', 'spatial_group'), default='sequence')
-    parser.add_argument('--schema', choices=('legacy', 'evidence_residual_v2', 'multiscale_satread_v1', 'multiscale_satread_v2', 'multiscale_satread_v3', 'multiscale_satread_v4', 'multiscale_satread_v5'))
+    parser.add_argument('--schema', choices=('est_concat_v1',), default='est_concat_v1')
     args = parser.parse_args(argv)
     if args.comparisons is not None:
         specification = read_json(args.comparisons)

@@ -109,36 +109,19 @@ def test_prediction_column_and_single_model_comparisons(tmp_path):
     result = paired_group_comparison(final, reference, 'sequence', repetitions=100)
     assert result['per_seed'][0]['delta_N'] == 4
     comparisons = primary_comparisons({'full': [str(path)]})
-    assert comparisons[0]['right']['prediction_column'] == 'base_prediction'
     assert {item['right']['condition'] for item in comparisons} == {
-        'paired', 'wrong', 'noise', 'gaussian', 'zero'}
+        'wrong', 'noise', 'gaussian', 'zero'}
     with pytest.raises(ValueError):
         primary_comparisons({})
-    current = primary_comparisons({'full': [str(path)]}, schema='evidence_residual_v2')
-    neighbor = next(item for item in current if item['name'] == 'neighbor_net_benefit')
-    assert neighbor['right']['prediction_column'] == 'satellite_fused_prediction'
-    satellite = next(item for item in current if item['name'] == 'satellite_residual_net_benefit')
-    assert satellite['left']['prediction_column'] == 'satellite_fused_prediction'
-    assert satellite['right']['prediction_column'] == 'base_prediction'
-    main = primary_comparisons({'full': [str(path)]}, schema='multiscale_satread_v1')
-    assert len(main) == 5
-    assert main[0]['name'] == 'satellite_residual_net_benefit'
-    assert main[0]['right']['prediction_column'] == 'base_prediction'
-    current = primary_comparisons({'full': [str(path)], 'no_satellite': [str(path)]},
-                                   schema='multiscale_satread_v2')
-    assert len(current) == 6
-    assert current[-1]['name'] == 'trained_satellite_contribution'
-    latest = primary_comparisons({'full': [str(path)], 'no_satellite': [str(path)]},
-                                  schema='multiscale_satread_v3')
-    assert latest == current
-    assert primary_comparisons({'full': [str(path)], 'no_satellite': [str(path)]},
-                               schema='multiscale_satread_v5') == current
+    current = primary_comparisons({'full': [str(path)], 'ground': [str(path)]})
+    assert len(current) == 5
+    assert current[-1]['name'] == 'full_vs_ground'
 
 
 def test_trained_satellite_comparison_real_predictions(tmp_path):
     path = normalized_predictions(tmp_path)
-    comparisons = primary_comparisons({'full': [str(path)], 'no_satellite': [str(path)]})
-    ablation = next(item for item in comparisons if item['name'] == 'trained_satellite_contribution')
+    comparisons = primary_comparisons({'full': [str(path)], 'ground': [str(path)]})
+    ablation = next(item for item in comparisons if item['name'] == 'full_vs_ground')
     left = load_predictions(ablation['left']['files'], ablation['left']['condition'], 'all')
     right = load_predictions(ablation['right']['files'], ablation['right']['condition'], 'all')
     result = paired_group_comparison(left, right, 'sequence', repetitions=100)

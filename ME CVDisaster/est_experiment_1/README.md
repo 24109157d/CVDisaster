@@ -2,11 +2,11 @@
 
 ## 模型与输入
 
-模型使用 ConvNeXt-Tiny，结构标识为 `multiscale_satread_v3`，训练目标标识为 `multiscale_protection_v3`。完整模型输入当前街景 512×1024 和正确配对卫星 512×512，输出 Minor、Moderate、Severe 概率。`full` 与独立街景对照 `no_satellite` 分别训练，训练种子为 626。
+模型使用 ConvNeXt-Tiny，结构标识为 `multiscale_satread_v4`，训练目标标识为 `multiscale_protection_v3`。完整模型输入当前街景 512×1024 和正确配对卫星 512×512，输出 Minor、Moderate、Severe 概率。`full` 与独立街景对照 `no_satellite` 分别训练，训练种子为 626。
 
 街景和卫星各自拥有一个 ImageNet 编码器，各执行一次图像编码。模型读取 EST 输入产生的特征。
 
-1. 街景使用 Stage 2、3、4，分别投影到 128 维并执行 gated attention pooling，连接后得到 256 维目标特征和 Base 预测。
+1. 街景 Stage 4 全局平均特征形成主路径。Stage 2、3、4 分别投影到 128 维并执行 gated attention pooling，连接后作为可学习的增量；合成 256 维目标特征和 Base 预测。
 2. 卫星使用 Stage 3 的 32×32 个区域和 Stage 4 池化后的 8×8 个区域，共 1,088 个 Tokens。街景目标向量通过单个 Query 读取卫星区域，使用两个 Heads，每个 Head 64 维，输出 256 维条件证据。
 3. 条件证据产生 ContextAux 预测。街景、条件证据及逐通道乘积产生分类修正：`z_final = z_base + g * 2*tanh(delta)`。逐类别门控使用停止梯度的预测熵、概率分歧、证据置信度和视觉特征；第 2—5 轮逐渐释放。
 4. Moderate 类别损失权重为 1.25；有序累计概率损失、Moderate 概率保护和验证候选约束共同参与训练及模型选择。
@@ -43,6 +43,7 @@
 - `validation_cases.py`、`verify_model.py`、`tests/`：真实数据验证。
 - `docs/改进方案.md`：方法依据和参数说明；`docs/本机检查记录.md`：验证范围；`docs/运行说明.md`：执行方式。
 - `scripts/submit.sh`、`scripts/run.sbatch`：经用户授权后提交唯一 GPU 作业，在同一作业内完成检查、训练、评价和统计。
+- `scripts/probe_cpu.sbatch`：在超算 CPU 节点执行固定特征信息检查，使用已有数据清单和独立输出目录。
 - `.local-cache/`：本机依赖、真实测试图片、历史结果及编辑前文件，已由 Git 忽略。既有 checkpoint 和历史产物保留。
 
 本轮只修改代码及方案并执行本机检查，不提交超算任务。

@@ -175,11 +175,11 @@ def paired_group_comparison(left, right, group_column, repetitions=10000, seed=4
 
 
 def primary_comparisons(runs, schema='legacy'):
-    if schema not in ('legacy', 'evidence_residual_v2', 'multiscale_satread_v1', 'multiscale_satread_v2', 'multiscale_satread_v3'):
+    if schema not in ('legacy', 'evidence_residual_v2', 'multiscale_satread_v1', 'multiscale_satread_v2', 'multiscale_satread_v3', 'multiscale_satread_v4'):
         raise ValueError('预测记录的版本无效')
     if 'full' not in runs or set(runs) - {'full', 'no_satellite'} or not runs['full']:
         raise ValueError('当前实验需要 ConvNeXt-Tiny 新融合模型的预测')
-    if schema in ('multiscale_satread_v1', 'multiscale_satread_v2', 'multiscale_satread_v3'):
+    if schema in ('multiscale_satread_v1', 'multiscale_satread_v2', 'multiscale_satread_v3', 'multiscale_satread_v4'):
         comparisons = [{'name': 'satellite_residual_net_benefit', 'family': 'satellite_residual',
             'left': {'files': runs['full'], 'condition': 'paired'},
             'right': {'files': runs['full'], 'condition': 'paired', 'prediction_column': 'base_prediction'}}]
@@ -226,7 +226,7 @@ def main(argv=None):
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--repetitions', type=int, default=10000)
     parser.add_argument('--group', choices=('sequence', 'spatial_group'), default='sequence')
-    parser.add_argument('--schema', choices=('legacy', 'evidence_residual_v2', 'multiscale_satread_v1', 'multiscale_satread_v2', 'multiscale_satread_v3'))
+    parser.add_argument('--schema', choices=('legacy', 'evidence_residual_v2', 'multiscale_satread_v1', 'multiscale_satread_v2', 'multiscale_satread_v3', 'multiscale_satread_v4'))
     args = parser.parse_args(argv)
     if args.comparisons is not None:
         specification = read_json(args.comparisons)

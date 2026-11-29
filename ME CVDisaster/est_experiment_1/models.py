@@ -105,16 +105,26 @@ class GroundSummary(tf.keras.layers.Layer):
             for i in range(3)]
         self.norms = [tf.keras.layers.LayerNormalization(epsilon=1e-5, dtype='float32') for _ in range(3)]
         self.pools = [AttentionPooling(self.dimension, settings['seed'] + 200 + 3 * i) for i in range(3)]
+        self.base_projection = tf.keras.layers.Dense(settings['dimension'], dtype='float32',
+            kernel_initializer=tf.keras.initializers.GlorotUniform(seed=settings['seed'] + 211))
+        self.base_norm = tf.keras.layers.LayerNormalization(epsilon=1e-5, dtype='float32')
         self.combine = tf.keras.layers.Dense(settings['dimension'], activation='gelu', dtype='float32',
             kernel_initializer=tf.keras.initializers.GlorotUniform(seed=settings['seed'] + 210))
         self.norm = tf.keras.layers.LayerNormalization(epsilon=1e-5, dtype='float32')
 
+    def build(self, shape):
+        self.multiscale_strength = self.add_weight('multiscale_strength', shape=(),
+            initializer=tf.keras.initializers.Constant(0.1))
+        super().build(shape)
+
     def call(self, features):
+        base = self.base_norm(self.base_projection(tf.reduce_mean(features[2], axis=[1, 2])))
         summaries = []
         for feature, projection, norm, pool in zip(features, self.projections, self.norms, self.pools):
             projected = norm(projection(feature))
             summaries.append(pool(tf.reshape(projected, [-1, projected.shape[1] * projected.shape[2], self.dimension])))
-        return self.norm(self.combine(tf.concat(summaries, axis=-1)))
+        multiscale = self.combine(tf.concat(summaries, axis=-1))
+        return self.norm(base + tf.tanh(self.multiscale_strength) * multiscale)
 
 
 class SatelliteTokens(tf.keras.layers.Layer):

@@ -131,6 +131,8 @@ def test_prediction_column_and_single_model_comparisons(tmp_path):
     latest = primary_comparisons({'full': [str(path)], 'no_satellite': [str(path)]},
                                   schema='multiscale_satread_v3')
     assert latest == current
+    assert primary_comparisons({'full': [str(path)], 'no_satellite': [str(path)]},
+                               schema='multiscale_satread_v4') == current
 
 
 def test_trained_satellite_comparison_real_predictions(tmp_path):

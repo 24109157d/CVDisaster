@@ -60,6 +60,26 @@ def test_real_multiscale_shapes_and_single_encoding(real_model):
     assert model.get_layer('satellite_tokens').output.shape[1:] == (tokens, settings['stage_dimension'])
 
 
+def test_real_ground_summary_uses_pretrained_stage_four():
+    settings = configuration()
+    settings.update(ground_shape=[64, 128, 3], satellite_shape=[64, 64, 3])
+    cases = read_json(ROOT / '.local-cache/model-validation-data/cases-local-20261124.json')
+    settings.update(initial_weights=cases['weights'], data_root=cases['data_root'])
+    functional = build_model(settings, 'no_satellite')
+    inputs, _ = real_inputs(cases, settings, 'no_satellite')
+    features = functional.get_layer('svi')(inputs['ground'], training=False)
+    summary = functional.get_layer('ground_summary')
+    assert float(summary.multiscale_strength) == pytest.approx(0.1)
+    summary.multiscale_strength.assign(0.0)
+    expected = summary.norm(summary.base_norm(summary.base_projection(
+        tf.reduce_mean(features[2], axis=[1, 2]))))
+    np.testing.assert_allclose(summary(features), expected, atol=1e-6)
+    summary.multiscale_strength.assign(0.1)
+    assert not np.allclose(summary(features), expected, atol=1e-6)
+    tf.keras.backend.clear_session()
+    gc.collect()
+
+
 def test_real_probability_gate_and_satellite_replacement(real_model):
     model, settings, cases, inputs, _, _ = real_model
     if set(model.input) == {'ground'}:

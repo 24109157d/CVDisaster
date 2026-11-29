@@ -92,6 +92,7 @@ def test_real_probability_gate_and_satellite_replacement(real_model):
     gate.progress.assign(0)
     before = model(inputs, training=False)
     assert set(before) == set(output_names())
+    assert 'context_aux' not in before
     np.testing.assert_allclose(before['base'], before['final'], atol=1e-7)
     gate.progress.assign(settings['gate_full_epoch'])
     other, _ = real_inputs(cases, settings, index=1)
@@ -112,6 +113,7 @@ def test_real_probability_gate_and_satellite_replacement(real_model):
         assert np.isfinite(probability.numpy()).all()
         np.testing.assert_allclose(tf.reduce_sum(probability, -1), [1.0], atol=1e-6)
     routed_inputs = tf.keras.Model(model.input, gate.input)(inputs, training=False)
+    assert len(routed_inputs) == 2
     reference = tf.Variable(routed_inputs[0])
     with tf.GradientTape() as tape:
         routed = gate([reference, *routed_inputs[1:]])

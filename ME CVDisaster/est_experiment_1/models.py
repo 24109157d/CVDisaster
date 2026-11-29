@@ -12,7 +12,7 @@ VARIANTS = ('full', 'no_satellite')
 def output_names(variant='full'):
     if variant not in VARIANTS:
         raise ValueError(f'未知模型: {variant}')
-    return ('base', 'final', 'context_aux', 'satellite_aux') if variant == 'full' else ('base', 'final')
+    return ('base', 'final', 'satellite_aux') if variant == 'full' else ('base', 'final')
 
 
 class PrecisionLayerScale(LayerScale):
@@ -187,15 +187,10 @@ class UncertaintyGate(tf.keras.layers.Layer):
         self.progress = self.add_weight('progress', shape=(), initializer='zeros', trainable=False)
 
     def call(self, inputs):
-        probability, external_probability, features = inputs
+        probability, features = inputs
         probability = tf.stop_gradient(tf.clip_by_value(probability, 1e-7, 1.0))
-        external_probability = tf.stop_gradient(tf.clip_by_value(external_probability, 1e-7, 1.0))
         uncertainty = -tf.reduce_sum(probability * tf.math.log(probability), axis=-1, keepdims=True) / math.log(3)
-        mixture = .5 * (probability + external_probability)
-        disagreement = .5 * tf.reduce_sum(probability * tf.math.log(probability / mixture)
-            + external_probability * tf.math.log(external_probability / mixture), axis=-1, keepdims=True)
-        context = tf.concat([features, disagreement, tf.reduce_max(external_probability, axis=-1, keepdims=True)], -1)
-        raw = tf.sigmoid(self.route(self.hidden(context)) + tf.nn.softplus(self.slope) * uncertainty + self.intercept)
+        raw = tf.sigmoid(self.route(self.hidden(features)) + tf.nn.softplus(self.slope) * uncertainty + self.intercept)
         release = tf.clip_by_value((self.progress - self.start) / (self.end - self.start), 0.0, 1.0)
         return release * raw, raw
 
@@ -269,18 +264,16 @@ def build_model(settings, variant='full'):
     context, attention, satellite_summary = SatelliteContext(settings, name='satellite_context')([ground, tokens])
     satellite_aux = tf.keras.layers.Softmax(dtype='float32', name='satellite_aux')(
         classifier('satellite_classifier', settings['seed'] + 430)(satellite_summary))
-    context_aux = tf.keras.layers.Softmax(dtype='float32', name='context_aux')(
-        classifier('context_classifier', settings['seed'] + 410)(context))
     product = tf.keras.layers.Multiply(dtype='float32')([ground, context])
     joint = tf.keras.layers.Concatenate(dtype='float32')([ground, context, product])
     delta = classifier('satellite_correction', settings['seed'] + 420)(joint)
-    gate, raw = UncertaintyGate(settings, name='satellite_gate')([base, context_aux, joint])
+    gate, raw = UncertaintyGate(settings, name='satellite_gate')([base, joint])
     bounded = tf.keras.layers.Activation('tanh', dtype='float32')(delta)
     bounded = tf.keras.layers.Rescaling(settings['residual_logit_limit'], dtype='float32')(bounded)
     correction = tf.keras.layers.Multiply(dtype='float32')([gate, bounded])
     logits = tf.keras.layers.Add(dtype='float32')([base_logits, correction])
     final = tf.keras.layers.Softmax(dtype='float32', name='final')(logits)
-    model = tf.keras.Model(inputs, {'base': base, 'final': final, 'context_aux': context_aux,
+    model = tf.keras.Model(inputs, {'base': base, 'final': final,
                                    'satellite_aux': satellite_aux}, name='multiscale_satread')
     model.gate_names = ('satellite_gate',)
     model.backbone_multipliers = {
@@ -340,7 +333,7 @@ def compile_model(model, settings, steps):
     optimizer = tf.keras.optimizers.SGD(WarmUpCosine(settings, steps))
     if settings['precision_policy'] == 'mixed_float16':
         optimizer = tf.keras.mixed_precision.LossScaleOptimizer(optimizer, dynamic=False, initial_scale=settings['loss_scale'])
-    weights = {'base': settings['lambda_base'], 'final': 1.0, 'context_aux': settings['lambda_context'],
+    weights = {'base': settings['lambda_base'], 'final': 1.0,
                'satellite_aux': settings['lambda_satellite']}
     model.compile(optimizer=optimizer, loss=losses,
         loss_weights={name: weights[name] for name in losses}, metrics=metrics)

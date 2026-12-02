@@ -1,0 +1,39 @@
+{
+  "metadata_sha256": "e3f44025d24d66630f164622c688603e1bbb53f320ae3fc39d48f198333de3cb",
+  "records": 4121,
+  "sequences": 194,
+  "single_record_sequences": 5,
+  "records_per_sequence": {
+    "0": 1.0,
+    "0.25": 4.0,
+    "0.5": 8.5,
+    "0.75": 28.5,
+    "1": 78.0
+  },
+  "adjacent_time_seconds": {
+    "0": 0.0,
+    "0.25": 2.0,
+    "0.5": 4.0,
+    "0.75": 8.0835,
+    "1": 303.0
+  },
+  "adjacent_distance_m": {
+    "0": 1.509255649878732,
+    "0.25": 16.957385970284143,
+    "0.5": 29.810371329133122,
+    "0.75": 54.58141900537844,
+    "1": 1691.753789929492
+  },
+  "adjacent_duplicate_timestamps": 110,
+  "unique_time_adjacent_pairs": 3604,
+  "train_sequences": 188,
+  "test_sequences": 180,
+  "shared_train_test_sequences": 174,
+  "test_records_with_training_sequence": 1633,
+  "errors": 259,
+  "same_sequence_errors": 124,
+  "adjacent_retained_record_errors": 48,
+  "same_sequence_errors_within_25m": 64,
+  "different_sequence_errors_within_25m": 64,
+  "scope": "时间相同的记录按 ID 排列用于描述距离；错误相邻关系只统计两端时间均唯一的相邻记录。未读取邻帧图片或训练序列模型。"
+}

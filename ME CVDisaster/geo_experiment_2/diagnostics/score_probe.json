@@ -1,0 +1,25 @@
+{
+  "source_sha256": "d349eec741fd0eca33d5dd2b41bb72dc9fa249158d6a75f3e5a6756991fd9a9c",
+  "queries": 1649,
+  "rank_reproduction": true,
+  "global_correct": 1316,
+  "fusion_correct": 1390,
+  "local_correct_in_global_top20": 1305,
+  "global_local_both_correct": 1163,
+  "global_only_correct": 153,
+  "local_only_correct": 142,
+  "both_wrong": 191,
+  "rank_counts": {
+    "1": 1390,
+    "2": 1541,
+    "3": 1592,
+    "5": 1620,
+    "10": 1635,
+    "20": 1644
+  },
+  "top20_missing": 5,
+  "label_informed_weight_upper_bound": 1472,
+  "current_errors_recoverable_by_weight": 82,
+  "current_errors_unrecoverable_by_weight": 177,
+  "interpretation": "标签参与计算的理论范围，不作为可部署方法或新模型成绩。"
+}

@@ -2,6 +2,7 @@
   "source_sha256": "d349eec741fd0eca33d5dd2b41bb72dc9fa249158d6a75f3e5a6756991fd9a9c",
   "queries": 1649,
   "rank_reproduction": true,
+  "linear_program_verification": true,
   "global_correct": 1316,
   "fusion_correct": 1390,
   "local_correct_in_global_top20": 1305,

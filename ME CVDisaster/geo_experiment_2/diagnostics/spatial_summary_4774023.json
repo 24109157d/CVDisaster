@@ -1,0 +1,97 @@
+{
+  "job_id": "4774023",
+  "queries": 16,
+  "groups": {
+    "all": {
+      "queries": 16,
+      "base_correct": 8,
+      "joint_rotated_correct": 38,
+      "joint_rotated_total": 48,
+      "joint_winner_changes": 24,
+      "four_rotation_average_correct": 15,
+      "true_pair_original_angle_highest_local": 13,
+      "original_vs_other_angles_mean_local_margin": 0.12511884265889725,
+      "base_mean_fusion_margin": 0.03252661544829607
+    },
+    "both_correct": {
+      "queries": 4,
+      "base_correct": 4,
+      "joint_rotated_correct": 10,
+      "joint_rotated_total": 12,
+      "joint_winner_changes": 2,
+      "four_rotation_average_correct": 4,
+      "true_pair_original_angle_highest_local": 3,
+      "original_vs_other_angles_mean_local_margin": 0.11562902573496105,
+      "base_mean_fusion_margin": 0.15036618895828724
+    },
+    "repaired": {
+      "queries": 4,
+      "base_correct": 4,
+      "joint_rotated_correct": 9,
+      "joint_rotated_total": 12,
+      "joint_winner_changes": 3,
+      "four_rotation_average_correct": 4,
+      "true_pair_original_angle_highest_local": 4,
+      "original_vs_other_angles_mean_local_margin": 0.13645784774174294,
+      "base_mean_fusion_margin": 0.024302233755588515
+    },
+    "harmed": {
+      "queries": 4,
+      "base_correct": 0,
+      "joint_rotated_correct": 10,
+      "joint_rotated_total": 12,
+      "joint_winner_changes": 10,
+      "four_rotation_average_correct": 3,
+      "true_pair_original_angle_highest_local": 2,
+      "original_vs_other_angles_mean_local_margin": 0.11431882654627165,
+      "base_mean_fusion_margin": -0.006813869252800933
+    },
+    "both_wrong": {
+      "queries": 4,
+      "base_correct": 0,
+      "joint_rotated_correct": 9,
+      "joint_rotated_total": 12,
+      "joint_winner_changes": 9,
+      "four_rotation_average_correct": 4,
+      "true_pair_original_angle_highest_local": 4,
+      "original_vs_other_angles_mean_local_margin": 0.13406967061261335,
+      "base_mean_fusion_margin": -0.03774809166789055
+    }
+  },
+  "split_manifest_verified": true,
+  "branches": {
+    "global": {
+      "correct_per_rotation": [
+        8,
+        14,
+        9,
+        13
+      ],
+      "four_rotation_average_correct": 11
+    },
+    "local": {
+      "correct_per_rotation": [
+        10,
+        11,
+        14,
+        11
+      ],
+      "four_rotation_average_correct": 14
+    },
+    "fusion": {
+      "correct_per_rotation": [
+        8,
+        12,
+        13,
+        13
+      ],
+      "four_rotation_average_correct": 15
+    }
+  },
+  "fixed_global_average_local_correct": 12,
+  "baseline_max_absolute_difference": {
+    "global": 0.0002818107604980469,
+    "local": 0.0004562065005302429
+  },
+  "interpretation": "有限候选和分组抽样诊断；方向分数最高次数不作为已训练方向分类器的 accuracy。"
+}

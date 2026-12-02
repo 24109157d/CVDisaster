@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 
 import numpy as np
+from scipy.optimize import linprog
 
 
 def main():
@@ -43,6 +44,16 @@ def main():
         upper[negative] = np.minimum(upper[negative], -a[negative] / b[negative])
         possible &= ~((b == 0) & (a < 0))
     possible &= lower <= upper
+    # 使用第三方线性规划求解器独立核验全部真实查询的区间判定。
+    verified = np.zeros(len(ids), dtype=bool)
+    for row in np.flatnonzero(valid):
+        solved = linprog([0.0], A_ub=-slope[row, :, None], b_ub=intercept[row],
+                         bounds=[(0.0, 1.0)], method="highs",
+                         options={"primal_feasibility_tolerance": 1e-9})
+        if solved.status not in (0, 2):
+            raise RuntimeError(f"线性规划未完成: {solved.message}")
+        verified[row] = solved.success
+    assert np.array_equal(possible, verified)
     weights = (lower[possible] + upper[possible]) / 2
     checked = (1 - weights[:, None]) * ground[possible] + weights[:, None] * local[possible]
     assert (checked[rows[: len(checked)], correct[possible], None] >= checked - 1e-12).all()
@@ -54,6 +65,7 @@ def main():
         "source_sha256": hashlib.sha256(args.scores.read_bytes()).hexdigest(),
         "queries": len(ids),
         "rank_reproduction": True,
+        "linear_program_verification": True,
         "global_correct": int(global_correct.sum()),
         "fusion_correct": int((ranks == 0).sum()),
         "local_correct_in_global_top20": int(local_correct.sum()),

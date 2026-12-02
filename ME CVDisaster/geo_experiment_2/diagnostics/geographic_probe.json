@@ -1,0 +1,40 @@
+{
+  "metadata_sha256": "e3f44025d24d66630f164622c688603e1bbb53f320ae3fc39d48f198333de3cb",
+  "metadata_rows": 4121,
+  "fields": [
+    "captured_a",
+    "compass_an",
+    "creator_id",
+    "id",
+    "is_pano",
+    "lat",
+    "lon",
+    "sequence_i"
+  ],
+  "finite_compass_rows": 4121,
+  "compass_range": [
+    0.0,
+    359.96
+  ],
+  "panorama_rows": 4121,
+  "sequence_count": 194,
+  "wrong_queries": 259,
+  "wrong_winner_distance_m_quantiles": {
+    "0": 0.5321897023867846,
+    "0.25": 5.869508513403691,
+    "0.5": 26.15104535458369,
+    "0.75": 242.45941489207968,
+    "1": 30479.81357295314
+  },
+  "wrong_winner_within_m": {
+    "1": 5,
+    "5": 41,
+    "10": 86,
+    "25": 128,
+    "50": 149,
+    "100": 167,
+    "250": 196
+  },
+  "wrong_winner_same_sequence": 124,
+  "interpretation": "距离描述图片 ID 对应的采集位置，不证明卫星覆盖范围或两个图片标签可以合并。"
+}

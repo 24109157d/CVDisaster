@@ -1,0 +1,2 @@
+# 保持超算原始诊断结果的字节与 SHA256。
+diagnostics/spatial_probe_*.json -text

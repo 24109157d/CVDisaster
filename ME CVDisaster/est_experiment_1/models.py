@@ -33,6 +33,14 @@ def encoder(settings, backbone, shape, name):
 
 
 def build_model(settings, variant='full'):
+    if settings['architecture_version'] == 'est_patch_gate':
+        if variant != 'full':
+            raise ValueError('切片模型需要街景与卫星输入')
+        from patch_model import build_model as patch_model
+        return patch_model(settings)
+    if settings['architecture_version'] == 'est_4490600_base':
+        from restored import build_model as restored_model
+        return restored_model(settings, variant)
     inputs, features = {}, []
     for modality in modalities(variant):
         inputs[modality] = tf.keras.Input(settings[f'{modality}_shape'], name=modality)
@@ -62,6 +70,18 @@ class WarmUpCosine(tf.keras.optimizers.schedules.LearningRateSchedule):
 
 
 def compile_model(model, settings, steps):
+    if settings['architecture_version'] in ('est_4490600_base', 'est_patch_gate'):
+        from restored import BaseLoss
+        losses = {'final': BaseLoss()}
+        weights = {'final': 1.}
+        metrics = {'final': [tf.keras.metrics.SparseCategoricalAccuracy(name='accuracy')]}
+        if 'satellite_aux' in model.output_names:
+            losses['satellite_aux'] = tf.keras.losses.SparseCategoricalCrossentropy()
+            weights['satellite_aux'] = .1
+            metrics['satellite_aux'] = [tf.keras.metrics.SparseCategoricalAccuracy(name='accuracy')]
+        model.compile(optimizer=tf.keras.optimizers.SGD(WarmUpCosine(settings, steps)),
+            loss=losses, loss_weights=weights, metrics=metrics)
+        return
     model.compile(optimizer=tf.keras.optimizers.SGD(WarmUpCosine(settings, steps)),
                   loss=tf.keras.losses.SparseCategoricalCrossentropy(),
                   metrics=[tf.keras.metrics.SparseCategoricalAccuracy(name='accuracy')])

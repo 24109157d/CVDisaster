@@ -1,8 +1,10 @@
 {
   "experiment": "est_experiment_1",
-  "architecture_version": "est_concat_v1",
-  "backbone": "gcvit_tiny",
-  "preprocessing": "raw",
+  "architecture_version": "est_4490600_base",
+  "fusion_reader": "global",
+  "backbone": "convnext_tiny",
+  "preprocessing": "builtin_imagenet",
+  "evaluation_protocol": "author_holdout",
   "gcvit_weights": "/scratch/liuzeyu/heyinxi/pretrained/keras/datasets/gcvit_tiny_weights.h5",
   "gcvit_sha256": "90bf9bfaafd086a831e92edbbfbba9450fd56786c2d39b3ac3f215d0cef54768",
   "convnext_weights": "/scratch/liuzeyu/heyinxi/pretrained/keras/models/convnext_tiny_notop.h5",

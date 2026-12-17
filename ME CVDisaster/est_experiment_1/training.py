@@ -66,7 +66,7 @@ class Checkpoints(tf.keras.callbacks.Callback):
     def on_epoch_end(self, epoch, logs=None):
         if not np.isfinite(list(logs.values())).all():
             raise FloatingPointError('训练或验证指标出现非有限数值')
-        score = float(logs['val_accuracy']) if self.selection else 0.
+        score = float(logs[self.run_config.get('selection_metric', 'val_accuracy')]) if self.selection else 0.
         selected = score > self.best if self.selection else epoch + 1 == self.run_config['stop_epoch']
         if selected:
             temporary = self.directory / f'.selected-{uuid.uuid4().hex}.h5'

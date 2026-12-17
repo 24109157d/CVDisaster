@@ -3,11 +3,12 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import tensorflow as tf
 from sklearn.metrics import accuracy_score, classification_report, confusion_matrix, log_loss
 
 from common import (check_manifest_settings, load_manifest, model_fingerprints, new_directory,
                     read_json, require_compute_node, sha256, write_csv, write_json)
-from dataset import make_dataset, read_split
+from dataset import author_splits, make_dataset
 from models import build_model
 from prepare import spatial_groups
 from training import configure_devices
@@ -36,8 +37,8 @@ def main():
     args = parser.parse_args()
     require_compute_node()
     run = read_json(args.run / 'training.json')
-    if run['stage'] != 'refit' or run['completed_epochs'] != run['stop_epoch']:
-        raise ValueError('测试需要完成重训')
+    if run['stage'] != 'author' or run['completed_epochs'] != run['stop_epoch']:
+        raise ValueError('评价需要完成作者流程训练')
     if (run['manifest_sha256'] != sha256(args.manifest / 'manifest.json')
             or run['model_source_sha256'] != model_fingerprints()):
         raise ValueError('评价源码或数据与训练不一致')
@@ -50,7 +51,9 @@ def main():
     with strategy.scope():
         model = build_model(settings, run['variant'])
         model.load_weights(str(weights))
-    rows = read_split(args.manifest, 'test')
+        diagnostic = (tf.keras.Model(model.inputs, model.get_layer('patch_gate').output[1:3])
+                      if settings['architecture_version'] == 'est_patch_gate' else None)
+    _, rows = author_splits(args.manifest)
     coordinates = pd.DataFrame(rows)
     coordinates[['longitude', 'latitude']] = coordinates[['longitude', 'latitude']].astype(float)
     for row, group in zip(rows, spatial_groups(coordinates)):
@@ -63,14 +66,25 @@ def main():
     summary, records = {}, []
     for condition, seed in conditions:
         data = make_dataset(rows, settings, run['variant'], condition, seed)
-        probability = np.concatenate([model(x, training=False).numpy() for x, _ in data])
+        outputs = [model(x, training=False) for x, _ in data]
+        probability = np.concatenate([(value['final'] if isinstance(value, dict) else value).numpy() for value in outputs])
+        diagnostics = [diagnostic(x, training=False) for x, _ in data] if diagnostic is not None else None
+        patch_weights = np.concatenate([item[0].numpy() for item in diagnostics]) if diagnostics else None
+        local_strength = np.concatenate([item[1].numpy() for item in diagnostics]) if diagnostics else None
         summary[f'{condition}_{seed}'] = metrics(labels, probability)
-        for row, label, value in zip(rows, labels, probability):
+        if isinstance(outputs[0], dict) and 'satellite_aux' in outputs[0]:
+            auxiliary = np.concatenate([value['satellite_aux'].numpy() for value in outputs])
+            summary[f'{condition}_{seed}']['satellite_aux'] = metrics(labels, auxiliary)
+        for index, (row, label, value) in enumerate(zip(rows, labels, probability)):
             records.append({'sample_id': row['sample_id'], 'label': int(label), 'sequence': row['sequence'],
                 'spatial_group': row['spatial_group'],
-                'training_seed': settings['seed'], 'variant': run['variant'], 'condition': condition,
+                'training_seed': -1, 'split_seed': settings['split_seed'],
+                'variant': run['variant'], 'condition': condition,
                 'condition_seed': seed, 'prediction': int(value.argmax()),
                 **{f'p{i}': float(value[i]) for i in range(3)}})
+            if patch_weights is not None:
+                records[-1].update({f'patch_weight_{i}': float(patch_weights[index, i]) for i in range(4)})
+                records[-1]['local_strength'] = float(local_strength[index, 0])
     write_csv(output / 'predictions.csv', records)
     write_json(output / 'result.json', {'run': run, 'metrics': summary})
 

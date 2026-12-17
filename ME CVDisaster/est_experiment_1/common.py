@@ -63,8 +63,7 @@ def new_directory(path):
 
 def configuration(path=ROOT / 'config.json'):
     value = read_json(path)
-    expected = {'architecture_version': 'est_concat_v1', 'backbone': 'gcvit_tiny',
-        'preprocessing': 'raw', 'seed': 626, 'epochs': 200, 'batch_size': 12,
+    expected = {'epochs': 200, 'batch_size': 12,
         'learning_rate': .01, 'warmup_learning_rate': .001, 'warmup_steps': 10,
         'ground_shape': [512, 1024, 3], 'satellite_shape': [512, 512, 3],
         'split_protocol': 'est626', 'split_seed': 626, 'train_ratio': .6,
@@ -72,6 +71,15 @@ def configuration(path=ROOT / 'config.json'):
     for key, required in expected.items():
         if value[key] != required:
             raise ValueError(f'原复现结构的配置不一致: {key}')
+    architectures = {'est_concat_v1': ('gcvit_tiny', 'raw'),
+                     'est_4490600_base': ('convnext_tiny', 'builtin_imagenet'),
+                     'est_patch_gate': ('convnext_tiny', 'builtin_imagenet')}
+    if architectures[value['architecture_version']] != (value['backbone'], value['preprocessing']):
+        raise ValueError('编码器与输入处理不一致')
+    if value.get('fusion_reader', 'joint') not in ('global', 'joint', 'none'):
+        raise ValueError('卫星读取方式无效')
+    if value['architecture_version'] == 'est_patch_gate' and value['patch_pooling'] not in ('gated', 'uniform'):
+        raise ValueError('切片汇总方式无效')
     return value
 
 
@@ -111,4 +119,5 @@ def require_compute_node():
 
 
 def model_fingerprints():
-    return {name: sha256(ROOT / name) for name in ('models.py', 'dataset.py', 'training.py', 'common.py')}
+    return {name: sha256(ROOT / name) for name in
+            ('models.py', 'restored.py', 'patch_model.py', 'dataset.py', 'training.py', 'common.py', 'train.py', 'evaluate.py')}

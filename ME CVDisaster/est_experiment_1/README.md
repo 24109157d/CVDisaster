@@ -1,5 +1,17 @@
 # EST 实验
 
+## 当前入口
+
+四个重叠窗口候选使用独立 `patch_config.json`，方案、文献和检查范围见 [PATCH_EXPERIMENT.md](PATCH_EXPERIMENT.md)。`patch_model.py` 在原图缩小前裁剪，保留窗口内部空间特征，由街景与完整图共同读取，并学习局部使用强度。全部编码器参与训练。此候选尚无新的 accuracy，也未提交 GPU 作业。
+
+当前默认配置在4490600双视角Base上使用完整卫星区域引导调制。输入为0—255像素，ConvNeXt内部使用ImageNet标准化。只有街景与卫星输入，两个编码器全部参与训练。方案、证据、消融入口与评价条件见 [GLOBAL_READER_EXPERIMENT.md](GLOBAL_READER_EXPERIMENT.md)。4490600结构及CPU消融背景见 [RESTORATION.md](RESTORATION.md)。
+
+严格GCViT基准使用 `--config baseline_config.json`，保留作者0—255输入及原分类器。两个配置均通过 `train.py --stage author` 使用原2472/1649名单，在留出部分选择最佳权重并报告成绩；`evaluate.py`读取选定权重。正式入口不固定全局训练随机数。
+
+真实图像前向、两个编码器及卫星调制梯度检查通过。CPU消融脚本为 `ablation_cpu.py`，提交脚本为 `scripts/ablation_cpu.sbatch`。
+
+## 2026-11-29基准与实验记录
+
 主模型为两个独立的 GCViT-Tiny 编码器。街景特征与卫星特征直接连接，经过 Dense(64, LeakyReLU)、Dropout(0.2)、Dense(3, softmax) 输出损伤类别。全部编码层参与训练。
 
 ## 模型与训练
@@ -45,6 +57,8 @@ python evaluate.py --manifest "$MANIFEST" --run "$OUTPUT/full-refit" --output "$
 `analysis.py --run-index runs.json --output "$OUTPUT/statistics"` 读取键为 `full`、`ground`、`satellite` 的 JSON，各值为对应 `predictions.csv` 路径列表。替换卫星实验与独立训练消融分别报告，不能互相代替。
 
 ## CPU 编码器对照
+
+2026-11-29 的信息与融合检查见 [INFORMATION_STUDY.md](INFORMATION_STUDY.md)。CPU 作业 4702518 已正常完成，耗时 51 分 09 秒。固定特征上三个种子的直接连接与乘积交互平均 accuracy 分别为 66.20% 与 65.47%。小权重概率融合得到一次 65.47% → 66.67% 的正向结果，差值区间包含零；当前仍需验证收益稳定性。记录同时包含卫星区域、颜色、分辨率、地理坐标参照及附近卫星替换检查。
 
 `probe.py` 从训练和独立验证名单中分别按类别抽取 90、60 个目标。全部编码器使用相同目标、224×448 街景和 224×224 卫星。比较 `gcvit_raw`、`gcvit_imagenet`、`convnext_imagenet` 三种条件。训练集内部按 Sequence 执行三折选择线性分类器的正则强度。评价街景、卫星和连接特征，并执行五次卫星打乱。
 

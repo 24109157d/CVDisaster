@@ -40,4 +40,12 @@ CSV 保存 `patch_weight_0` 至 `patch_weight_3` 和 `local_strength`。窗口�
 
 2026-12-17 共 11 项检查通过，耗时 41.98 秒。包含真实窗口像素、128 像素重叠、条件空间读取、强度范围及参数更新、全部窗口梯度、实际 SGD 训练、权重保存读取、同步错配，以及原有数据和历史逐目标比较检查。
 
-训练检查使用 64×64 输入，不能代替正式分辨率训练或双 GPU 显存检查。本次没有提交 GPU 作业。
+训练检查使用 64×64 输入，不能代替正式分辨率训练或双 GPU 显存检查。
+
+## GPU 提交记录
+
+2026-12-17 22:44:18 提交作业 5179585，分区 a100x4，账户 wanyi，两张 GPU。初次查询为 PENDING，原因为 Priority。任务只训练 gated 四窗模型，共 200 epoch，随后自动评价，并与 4775656 global 结果逐目标比较。
+
+脚本为 `scripts/overlap_gpu.sbatch`。源码快照为实验目录下 `.local-cache/overlap-source-20261217-224212`，上传后的全部文件指纹校验通过。SHA256SUMS 指纹为 `d7240ef31ccd0449e54b333a8010c7baac1651d216ca475e878b181a496324e3`。输出目录为 `.local-cache/overlap-5179585`，日志为 `.local-cache/est-overlap4-5179585.log`。现有环境和其他项目保持原状。
+
+CUDA 编译依赖使用 `/software/nvidia/cuda/11.6`，已确认 libdevice 文件存在。当前正式 batch 显存占用和训练速度仍待作业启动后测量。

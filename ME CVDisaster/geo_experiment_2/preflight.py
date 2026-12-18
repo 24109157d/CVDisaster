@@ -62,7 +62,8 @@ def main():
         if variant == "A":
             original = LocalMatcher(config).eval()
             original.load_state_dict(model.state_dict(), strict=True)
-            torch.testing.assert_close(expected, original.score_pairs(g, s)[0], rtol=0, atol=0)
+            with torch.no_grad():
+                torch.testing.assert_close(expected, original.score_pairs(g, s)[0], rtol=0, atol=0)
             old_local, old_fusion, old_info = direction_losses(model, ground, satellite, [0, 1],
                 ranked_candidates(scores, satellite.ids, 20), scores, config, "cpu", random.Random(44))
             new_loss, new_info = direction_loss(model, ground, satellite, [0, 1],

@@ -15,6 +15,8 @@ def main():
     baseline = next(v for v in runs if v["result"]["variant"] == "A")
     results = []
     for run in runs:
+        if run["result"]["checkpoint_selection"] != baseline["result"]["checkpoint_selection"]:
+            raise ValueError("比较模型的 checkpoint 选择规则不一致")
         # 比较实际全局轨迹，不能只凭相同 seed 声称公平。
         for name in ("split_manifest", "initial_global_sha256", "transforms"):
             if run["run"][name] != baseline["run"][name]:

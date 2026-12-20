@@ -16,6 +16,10 @@ export PATH=/usr/bin:/bin
 SOURCE=$(realpath "$1")
 METADATA=$(realpath "$2")
 export CVDISASTER_COMMIT="$3"
+if [ "$(cat "$SOURCE/ME CVDisaster/geo_experiment_2/SOURCE_COMMIT")" != "$CVDISASTER_COMMIT" ]; then
+    printf '%s\n' '源码提交记录与提交参数不一致' >&2
+    exit 2
+fi
 VARIANTS=(A B C D E F)
 VARIANT=${VARIANTS[$SLURM_ARRAY_TASK_ID]}
 RUN=/scratch/liuzeyu/heyinxi/runs/geo2-region-${SLURM_ARRAY_JOB_ID}-${VARIANT}

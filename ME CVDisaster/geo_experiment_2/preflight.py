@@ -8,13 +8,16 @@ import random
 from train import configuration, VARIANTS
 from model import RegionMatcher
 from retrieval import GeographicCandidates, direction_loss
+from checkpointing import BestFusionCheckpoint
 import numpy as np
 import torch
 
 from geolocalization.local_cache import FeatureCache, ranked_candidates
 from geolocalization.local_matching import LocalMatcher
 from geolocalization.local_retrieval import direction_losses
+from geolocalization.local_retrieval import rerank
 from geolocalization.runtime import sha256, write_json
+from sample4geo.model import TimmModel
 
 
 def main():
@@ -57,6 +60,9 @@ def main():
         g = model.encode(*ground.select([0, 1], "cpu"), "ground")
         s = model.encode(*satellite.select([0, 1], "cpu"), "satellite")
         model.eval()
+        if variant == "E":
+            initial_result = rerank(model, ground, satellite, scores, config, "cpu")
+            initial_state = copy.deepcopy(model.state_dict())
         with torch.no_grad():
             expected = model.score_pairs(g, s)[0]
         if variant == "A":
@@ -102,6 +108,35 @@ def main():
             torch.testing.assert_close(before, restored.score_pairs(rg, rs)[0], rtol=0, atol=0)
         record = {"variant": variant, "bidirectional_losses": losses, "reload_verified": True,
                   "parameters": sum(p.numel() for p in model.parameters() if p.requires_grad)}
+        if variant == "E":
+            # 用真实 backbone 权重和真实查询排名验证最佳轮次选择及成绩相同的处理。
+            saved_global = torch.load("/scratch/liuzeyu/heyinxi/runs/geo_partial_match_fixed40-train-4316915/output/best_fusion.pth",
+                                      map_location="cpu")["global"]
+            backbone = TimmModel("convnext_base.fb_in22k_ft_in1k_384", pretrained=False, img_size=384).eval()
+            backbone.load_state_dict(saved_global, strict=True)
+            selection_output = args.output / "selection"
+            selection_output.mkdir()
+            selector = BestFusionCheckpoint(selection_output, config, {})
+            model.load_state_dict(initial_state, strict=True)
+            assert selector.consider(0, backbone, model, initial_result, {}, ids)
+            model.load_state_dict(restored.state_dict(), strict=True)
+            trained_result = rerank(model, ground, satellite, scores, config, "cpu")
+            selector.consider(1, backbone, model, trained_result, {}, ids)
+            expected_epoch = 1 if trained_result["metrics"]["R@1"] > initial_result["metrics"]["R@1"] else 0
+            winner = trained_result if expected_epoch else initial_result
+            assert not selector.consider(2, backbone, model, winner, {}, ids)
+            selected = torch.load(selection_output / "best_fusion.pth", map_location="cpu")
+            assert selected["epoch"] == expected_epoch
+            assert selected["metrics"] == winner["metrics"]
+            for name, value in saved_global.items():
+                torch.testing.assert_close(selected["global"][name], value, rtol=0, atol=0)
+            restored.load_state_dict(selected["local"], strict=True)
+            restored_result = rerank(restored, ground, satellite, scores, config, "cpu")
+            assert restored_result["ranks"] == winner["ranks"]
+            assert restored_result["metrics"] == winner["metrics"]
+            record["best_selection_verified"] = True
+            record["selection_actual_r1"] = [initial_result["metrics"]["R@1"], trained_result["metrics"]["R@1"]]
+            del backbone, selected, saved_global
         records.append(record)
         print(json.dumps(record), flush=True)
     write_json(args.output / "result.json", {"checks": records, "real_ids": ids,

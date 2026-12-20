@@ -1,12 +1,14 @@
 import argparse
 import json
 import math
+import os
 from pathlib import Path
 import random
 import time
 
 from model import RegionMatcher
 from retrieval import GeographicCandidates, direction_loss
+from checkpointing import BestFusionCheckpoint
 import torch
 from torch.cuda.amp import GradScaler, autocast
 from transformers import get_cosine_schedule_with_warmup
@@ -40,7 +42,7 @@ def configuration(variant, metadata):
     config.update(variant=variant, region_enabled=region, region_loss_weight=weight,
                   geographic_enabled=geographic, capacity_control=capacity,
                   metadata=str(metadata), geographic_scale_m=50.0, sequence_weight=2.0,
-                  checkpoint_selection="last_epoch", experiment="geo_experiment_2")
+                  checkpoint_selection="best_fusion_r1", experiment="geo_experiment_2")
     return config
 
 
@@ -128,6 +130,7 @@ def run(config, output):
     shuffle_training(datasets["train"], neighbours, config)
     del train_g, train_s, train_result
     history = []
+    best = BestFusionCheckpoint(output, config, manifest)
     global_step = local_step = 0
     for epoch in range(1, original.epochs + 1):
         started = time.perf_counter()
@@ -151,39 +154,49 @@ def run(config, output):
         with IsolatedRandomState():
             steps = local_epoch(local, train_g, train_s, train_result["scores"], ids, config,
                 local_optimizer, local_scheduler, local_scaler, epoch, output, geography)
+            result = rerank(local, test_g, test_s, test_result["scores"], config, original.device)
         if model_fingerprint(model) != before or steps != len(global_rows):
             raise AssertionError("局部训练改变全局参数或更新次数不一致")
         local_step += steps
+        improved = best.consider(epoch, model, local, result, test_result["metrics"], test_g.ids.tolist())
+        write_json(output / f"queries_epoch_{epoch}.json", {"ids": test_g.ids.tolist(), **result})
+        print(json.dumps({"epoch": epoch, "fusion_metrics": result["metrics"],
+            "best_fusion_epoch": best.epoch, "best_fusion_r1": best.score}), flush=True)
         history.append({"epoch": epoch, "global_step": global_step, "local_step": local_step,
                         "sample_ids": ids, "global_loss": loss, "global_steps": global_rows,
                         "global_metrics": test_result["metrics"],
+                        "fusion_metrics": result["metrics"], "best_updated": improved,
+                        "repaired": result["repaired"], "harmed": result["harmed"],
                         "global_sha256": before, "seconds": time.perf_counter() - started})
         write_json(output / "history.json", history)
-        # 每轮保存恢复所需状态，正式评价固定使用最后第十轮。
+        # 末轮状态用于记录训练终点，最佳融合模型独立保存。
         torch.save({"architecture": "geo2_region_retrieval", "config": config, "split_manifest": manifest,
             "epoch": epoch, "global": cpu_state(model), "local": cpu_state(local),
             "global_optimizer": optimizer.state_dict(), "local_optimizer": local_optimizer.state_dict(),
             "global_scheduler": scheduler.state_dict(), "local_scheduler": local_scheduler.state_dict(),
             "global_scaler": scaler.state_dict(), "local_scaler": local_scaler.state_dict()}, output / "last.pth")
-        del train_g, train_s, train_result
-        if epoch != original.epochs:
-            del test_g, test_s, test_result
+        del train_g, train_s, train_result, test_g, test_s, test_result, result
     with IsolatedRandomState():
-        ground, satellite, global_result = test_g, test_s, test_result
-        result = rerank(local, ground, satellite, global_result["scores"], config, original.device)
-        saved = torch.load(output / "last.pth", map_location="cpu")
+        saved = torch.load(output / "best_fusion.pth", map_location="cpu")
         model.load_state_dict(saved["global"], strict=True)
         local.load_state_dict(saved["local"], strict=True)
-        restored = rerank(local, ground, satellite, global_result["scores"], config, original.device)
-        if result["ranks"] != restored["ranks"] or result["top1_ids"] != restored["top1_ids"]:
-            raise AssertionError("保存读取后检索预测不一致")
+        ground, satellite, global_result, _ = cached_global_evaluation(
+            original, global_model, loaders, "test", "reload_best_fusion", config)
+        result = rerank(local, ground, satellite, global_result["scores"], config, original.device)
+        expected = json.loads((output / "best_queries.json").read_text(encoding="utf-8"))
+        for name in ("ranks", "top1_ids", "metrics"):
+            if result[name] != expected[name]:
+                raise AssertionError(f"最佳模型保存读取后不一致: {name}")
+        if global_result["metrics"] != saved["global_metrics"]:
+            raise AssertionError("最佳模型全局评价不一致")
     write_json(output / "queries.json", {"ids": ground.ids.tolist(), **result})
     write_json(output / "result.json", {"variant": config["variant"], "seed": config["seed"],
-        "checkpoint_selection": "last_epoch", "epoch": original.epochs,
+        "checkpoint_selection": "best_fusion_r1", "epoch": saved["epoch"],
+        "best_fusion_epoch": saved["epoch"], "training_epochs": original.epochs,
         "metrics": result["metrics"], "global_metrics": global_result["metrics"],
         "repaired": result["repaired"], "harmed": result["harmed"],
         "global_top20_recall": result["global_topk_recall"], "checkpoint_reload_verified": True,
-        "checkpoint_sha256": sha256(output / "last.pth")})
+        "checkpoint_sha256": sha256(output / "best_fusion.pth")})
     print(json.dumps(result["metrics"]), flush=True)
 
 
@@ -194,6 +207,11 @@ def main():
     parser.add_argument("--output", required=True)
     args = parser.parse_args()
     require_compute_node()
+    # 同一 Slurm 数组更新待运行源码时，以同步生成的提交记录保存实际代码版本。
+    revision = (Path(__file__).parent / "SOURCE_COMMIT").read_text(encoding="utf-8").strip()
+    if len(revision) != 40 or any(value not in "0123456789abcdef" for value in revision):
+        raise ValueError("SOURCE_COMMIT 必须包含完整 Git 提交号")
+    os.environ["CVDISASTER_COMMIT"] = revision
     run(configuration(args.variant, args.metadata), new_output(args.output))
 
 

@@ -11,6 +11,7 @@
 - `compare.py`：核对六组实际全局参数指纹、训练顺序、步数和评价查询，报告相对 A 的检索变化。
 - `preflight_cpu.sbatch`：提交真实样本 CPU 检查。
 - `train_gpu.sbatch`：A—F 六组串行数组，每组两张 A100，运行相同检查后执行十轮正式训练。
+- `submit_gpu.sh`：统一提交入口，明确指定 `--array=0-5%1 --gres=gpu:2`，整个数组最多同时使用两张 GPU。
 
 ## 训练设置
 
@@ -32,6 +33,8 @@
 ## 提交方式
 
 先提交并推送代码，在超算同步，生成该提交的独立源码目录。CPU 和 GPU 脚本前两个参数分别为源码目录及真实 `CVIAN_position.geojson` 路径；GPU 第三个参数为完整提交号。GPU 任务在 CPU 检查通过后提交。
+
+后续 GPU 提交使用 `bash submit_gpu.sh <源码目录> <元数据路径> <提交号>`。该入口和 `train_gpu.sbatch` 均声明每组两张 GPU、数组并行一组。现有数组通过 `scontrol update JobId=5212943 ArrayTaskThrottle=1` 保持相同总量限制。
 
 真实样本检查读取 `/scratch/liuzeyu/heyinxi/runs/geo2-heading-cpu-4873838/output/features.pth` 和同目录 `plan.json`，它仅验证实现正确运行，不生成新的改进收益结论。CPU 检查使用历史训练 ID 前 24 个，两种方向各两条查询，全部来自真实图片特征。
 

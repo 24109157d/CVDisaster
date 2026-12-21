@@ -1,113 +1,119 @@
-import json
+from dataclasses import dataclass
 
-import numpy as np
-from pyproj import CRS, Geod
 import torch
 from torch.nn import functional as F
 
-from geolocalization.local_retrieval import mine_local_candidates
+from model import position_evidence
+from geolocalization.local_retrieval import rerank, recall_from_ranks
 
 
-class GeographicCandidates:
-    def __init__(self, path, ids, scale, sequence_weight):
-        data = json.loads(path.read_text(encoding="utf-8"))
-        if not CRS.from_user_input(data["crs"]["properties"]["name"]).equals(CRS.from_user_input("OGC:CRS84")):
-            raise ValueError("位置元数据坐标系错误")
-        lookup = {int(v["properties"]["id"]): v for v in data["features"]}
-        if len(lookup) != len(data["features"]):
-            raise ValueError("位置元数据 ID 重复")
-        self.ids = tuple(int(v) for v in ids)
-        self.lookup = {v: i for i, v in enumerate(self.ids)}
-        coordinates = np.asarray([lookup[v]["geometry"]["coordinates"] for v in self.ids], dtype=float)
-        sequences = np.asarray([lookup[v]["properties"]["sequence_i"] for v in self.ids])
-        count = len(self.ids)
-        lon1, lon2 = np.broadcast_arrays(coordinates[:, None, 0], coordinates[None, :, 0])
-        lat1, lat2 = np.broadcast_arrays(coordinates[:, None, 1], coordinates[None, :, 1])
-        _, _, distance = Geod(ellps="WGS84").inv(lon1.copy(), lat1.copy(), lon2.copy(), lat2.copy())
-        self.distance = distance
-        self.same = sequences[:, None] == sequences[None, :]
-        self.log_weights = -distance / scale + np.log(sequence_weight) * self.same
-        if self.log_weights.shape != (count, count) or not np.isfinite(self.log_weights).all():
-            raise ValueError("地理采样概率不合法")
-
-    def select(self, query_id, reference_ids, selected, rng, count=2):
-        q = self.lookup[int(query_id)]
-        candidates = [i for i in range(len(reference_ids)) if i not in selected]
-        chosen = []
-        for _ in range(count):
-            if not candidates:
-                raise ValueError("地理候选数量不足")
-            locations = [self.lookup[int(reference_ids[i])] for i in candidates]
-            weights = self.log_weights[q, locations]
-            probabilities = np.exp(weights - weights.max())
-            position = rng.choices(range(len(candidates)), weights=probabilities.tolist(), k=1)[0]
-            chosen.append(candidates.pop(position))
-        return chosen
+@dataclass
+class ReviewBatch:
+    evidence: torch.Tensor
+    base: torch.Tensor
+    candidates: torch.Tensor
+    ids: torch.Tensor
+    original: dict
 
 
-def score_full(model, query, reference, indices, candidates, device):
-    if query.context != reference.context or query.view == reference.view:
-        raise ValueError("候选缓存来源不一致")
-    indices = torch.as_tensor(indices, dtype=torch.long)
-    candidates = torch.as_tensor(candidates, dtype=torch.long)
-    unique, inverse = torch.unique(candidates.flatten(), sorted=True, return_inverse=True)
-    q = model.encode(*query.select(indices, device), query.view)
-    r = model.encode(*reference.select(unique, device), reference.view)
-    count = candidates.shape[1]
-    q = q[:, None].expand(-1, count, -1, -1).reshape(-1, q.shape[1], q.shape[2])
-    r = r[inverse]
-    g, s = (q, r) if query.view == "ground" else (r, q)
-    scores, _, diagnostics, regions = model.score_full(g, s)
-    return scores.reshape(len(indices), count), regions.reshape(len(indices), count, 4), diagnostics
+@torch.no_grad()
+def collect(local, ground, satellite, scores, config, device):
+    chunks = []
+
+    def capture(module, inputs, output):
+        chunks.append(position_evidence(*inputs, output[0]))
+
+    # 仅在实验一评价时读取匹配矩阵，训练反向传播时不注册该操作。
+    with local.transport.register_forward_hook(capture):
+        original = rerank(local, ground, satellite, scores, config, device)
+    n = len(ground.ids)
+    evidence = torch.cat(chunks).reshape(n, config["rerank_candidates"], 96, 4).cpu()
+    if not torch.isfinite(evidence).all():
+        raise FloatingPointError("位置证据包含非有限值")
+    candidates = torch.tensor(original["candidate_ids"])
+    base, _ = local.fuse(torch.tensor(original["global_scores"], device=device),
+                         torch.tensor(original["local_scores"], device=device))
+    base = base.cpu()
+    # 实验一并列时按图片 ID 选择第一名。
+    order = candidates.argsort(dim=1)
+    order = order.gather(1, base.gather(1, order).argsort(dim=1, descending=True, stable=True))[:, :5]
+    top = candidates.gather(1, order)
+    if top[:, 0].tolist() != original["top1_ids"]:
+        raise AssertionError("复核前第一名与实验一不一致")
+    return ReviewBatch(evidence[torch.arange(n)[:, None], order], base.gather(1, order),
+                       top, ground.ids, original)
 
 
-def direction_loss(model, query, reference, indices, top, globals_, config, device, rng, geography):
-    indices = torch.as_tensor(indices, dtype=torch.long)
-    candidates = top[indices]
-    scores, regions, diagnostics = score_full(model, query, reference, indices, candidates, device)
-    mining = dict(config)
-    mining["random_negative_count"] = 0 if config["geographic_enabled"] else 3
-    selected = mine_local_candidates(query, reference, indices, candidates, scores, mining, rng)
-    if config["geographic_enabled"]:
-        rows = []
-        for row, query_id in enumerate(query.ids[indices].tolist()):
-            chosen = selected[row].tolist()
-            chosen.extend(geography.select(query_id, reference.ids.tolist(), chosen, rng))
-            excluded = set(candidates[row].tolist() + chosen)
-            pool = [i for i in range(len(reference.ids)) if i not in excluded]
-            chosen.extend(rng.sample(pool, 1))
-            if len(chosen) != 12 or len(set(chosen)) != 12:
-                raise ValueError("训练候选必须为十二个唯一 ID")
-            rows.append(chosen)
-        selected = torch.tensor(rows, dtype=torch.long)
-    positions = selected[:, :, None] == candidates[:, None, :]
-    contained = positions.any(2)
-    positions_device = positions.long().argmax(2).to(device)
-    local = scores.gather(1, positions_device)
-    regional = regions.gather(1, positions_device[:, :, None].expand(-1, -1, 4))
-    extra_rows, extra_columns = (~contained).nonzero(as_tuple=True)
-    if len(extra_rows):
-        extra, extra_regions, extra_diagnostics = score_full(model, query, reference, indices[extra_rows],
-            selected[extra_rows, extra_columns, None], device)
-        local[extra_rows.to(device), extra_columns.to(device)] = extra.flatten()
-        regional[extra_rows.to(device), extra_columns.to(device)] = extra_regions[:, 0]
-        diagnostics = torch.cat((diagnostics, extra_diagnostics))
-    targets = torch.zeros(len(indices), dtype=torch.long, device=device)
-    local_loss = F.cross_entropy(local / config["local_loss_temperature"], targets, label_smoothing=0.1)
-    matches = reference.ids[candidates] == query.ids[indices, None]
+def train_review(review, optimizer, batch, config, epoch):
+    matches = batch.candidates == batch.ids[:, None]
     valid = matches.any(1)
-    if valid.any():
-        global_scores = globals_[indices[valid, None], candidates[valid]].to(device)
-        fused, _ = model.fuse(global_scores, scores[valid.to(device)])
-        fusion_loss = F.cross_entropy(fused / config["fusion_loss_temperature"],
-            matches[valid].long().argmax(1).to(device), label_smoothing=0.1)
-    else:
-        fusion_loss = local.sum() * 0
-    region_loss = F.cross_entropy(regional.permute(0, 2, 1).reshape(-1, selected.shape[1]) / 0.07,
-        targets[:, None].expand(-1, 4).reshape(-1), label_smoothing=0.1)
-    total = 0.5 * local_loss + 0.5 * fusion_loss + config["region_loss_weight"] * region_loss
-    info = {"candidate_ids": reference.ids[selected].tolist(), "local_loss": float(local_loss.detach()),
-            "fusion_loss": float(fusion_loss.detach()), "region_loss": float(region_loss.detach()),
-            "region_correct": int((regional.argmax(1) == 0).sum()), "region_total": len(indices) * 4,
-            "valid_fusion_queries": int(valid.sum()), "unconverged": int((diagnostics[:, 3] == 0).sum())}
-    return total, info
+    indices = valid.nonzero(as_tuple=True)[0]
+    if not len(indices):
+        raise ValueError("训练集没有真值进入前五名的查询")
+    global_ok = torch.tensor(batch.original["global_ranks"]) == 0
+    base_ok = torch.tensor(batch.original["ranks"]) == 0
+    groups = 2 * global_ok.long() + base_ok.long()
+    counts = torch.bincount(groups[valid], minlength=4)
+    weights = counts.clamp_min(1).float().rsqrt()[groups]
+    weights = weights / weights[valid].mean()
+    generator = torch.Generator().manual_seed(config["seed"] + epoch)
+    indices = indices[torch.randperm(len(indices), generator=generator)]
+    review.train()
+    device = next(review.parameters()).device
+    total = 0.0
+    for rows in indices.split(config["batch_size"]):
+        optimizer.zero_grad(set_to_none=True)
+        delta = review(batch.evidence[rows].to(device))
+        scores = batch.base[rows].to(device) + delta
+        positive = matches[rows].to(device)
+        gap = scores.masked_fill(positive, -torch.inf).amax(1) - scores[positive]
+        penalty = (delta / review.limit).square().mean(1)
+        loss = ((F.softplus(gap / config["fusion_loss_temperature"]) +
+                 config["review_penalty"] * penalty) * weights[rows].to(device)).mean()
+        if not torch.isfinite(loss):
+            raise FloatingPointError("复核损失包含非有限值")
+        loss.backward()
+        for p in review.parameters():
+            if p.grad is None or not torch.isfinite(p.grad).all():
+                raise FloatingPointError("复核梯度缺失或包含非有限值")
+        optimizer.step()
+        total += float(loss.detach()) * len(rows)
+    return {"loss": total / len(indices), "group_counts": counts.tolist(),
+            "excluded": int((~valid).sum()), "queries": len(indices)}
+
+
+@torch.no_grad()
+def evaluate(review, batch, gallery_size):
+    review.eval()
+    device = next(review.parameters()).device
+    delta = torch.cat([review(x.to(device)).cpu() for x in batch.evidence.split(64)])
+    if not torch.isfinite(delta).all() or delta.abs().max() > review.limit:
+        raise FloatingPointError("复核分数超出范围")
+    scores = batch.base + delta
+    order = scores.argsort(dim=1, descending=True, stable=True)
+    winner = batch.candidates.gather(1, order)[:, 0]
+    original = batch.original
+    ranks = torch.tensor(original["ranks"])
+    matches = batch.candidates == batch.ids[:, None]
+    valid = matches.any(1)
+    updated = ranks.clone()
+    # 与实验一一致，仅统计严格高于真值的候选。第一名 ID 在同分时沿用原顺序。
+    updated[valid] = (scores[valid] > scores[matches][:, None]).sum(1)
+    metrics = recall_from_ranks(updated, gallery_size)
+    for key in ("R@5", "R@10", "R@1%"):
+        if key != "R@1%" or gallery_size // 100 >= 5:
+            if metrics[key] != original["metrics"][key]:
+                raise AssertionError(f"复核改变了前五名以外的指标 {key}")
+    g = torch.tensor(original["global_ranks"]) == 0
+    b, ok = ranks == 0, updated == 0
+    changes = {"new_repairs": int((~g & ~b & ok).sum()), "lost_repairs": int((~g & b & ~ok).sum()),
+               "restored": int((g & ~b & ok).sum()), "new_harms": int((g & b & ~ok).sum())}
+    ties = (scores == scores.amax(1, keepdim=True)).sum(1)
+    return {**original, "base_metrics": original["metrics"], "base_ranks": original["ranks"],
+            "base_top1_ids": original["top1_ids"], "review_ids": batch.candidates.tolist(),
+            "review_delta": delta.tolist(), "changes": changes, "metrics": metrics,
+            "ranks": updated.tolist(), "top1_ids": winner.tolist(), "top1_ties": ties.tolist(),
+            "top1_accuracy": float((winner == batch.ids).double().mean() * 100),
+            "repaired": int((~g & ok).sum()), "harmed": int((g & ~ok).sum()),
+            "protected": int(((batch.base[:, 0] - batch.base[:, 1] >= 2 * review.limit) & b).sum()),
+            "blocked": int(((batch.base[valid, 0] - batch.base[matches]) >= 2 * review.limit).sum())}

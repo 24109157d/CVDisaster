@@ -1,0 +1,63 @@
+{
+  "settings": {
+    "experiment": "est_experiment_1",
+    "architecture_version": "est_4490600_base",
+    "fusion_reader": "global",
+    "backbone": "convnext_tiny",
+    "preprocessing": "builtin_imagenet",
+    "evaluation_protocol": "author_holdout",
+    "gcvit_weights": "/scratch/liuzeyu/heyinxi/pretrained/keras/datasets/gcvit_tiny_weights.h5",
+    "gcvit_sha256": "90bf9bfaafd086a831e92edbbfbba9450fd56786c2d39b3ac3f215d0cef54768",
+    "convnext_weights": "/scratch/liuzeyu/heyinxi/pretrained/keras/models/convnext_tiny_notop.h5",
+    "convnext_sha256": "d547c096cabd03329d7be5562c5e14798aa39ed24b474157cef5e85ab9e49ef1",
+    "data_root": "/scratch/liuzeyu/heyinxi/dataset/m1749324/CVIAN",
+    "split_protocol": "est626",
+    "split_seed": 626,
+    "train_ratio": 0.6,
+    "validation_seed": 626,
+    "validation_fraction": 0.2,
+    "seed": 626,
+    "epochs": 200,
+    "batch_size": 12,
+    "learning_rate": 0.01,
+    "warmup_learning_rate": 0.001,
+    "warmup_steps": 10,
+    "ground_shape": [
+      512,
+      1024,
+      3
+    ],
+    "satellite_shape": [
+      512,
+      512,
+      3
+    ],
+    "bootstrap_repetitions": 10000
+  },
+  "variant": "full",
+  "stage": "author",
+  "steps": 206,
+  "stop_epoch": 200,
+  "manifest_sha256": "e9a74bf610b5d0bf88840c10da8b2faee0d575fc52726420d89facacdf274c5a",
+  "model_source_sha256": {
+    "models.py": "7804552ccb93f74087b101a7303206d4b430ed4231e82abf29da3971d694f910",
+    "restored.py": "33fae34a01135783019f04dfd3fd4d53d3c8d677f8f2030ad89812a6e99534c4",
+    "dataset.py": "06ff96c290f3fb0e02c028047060d3769e258727ccb20c2f5336a363014f6471",
+    "training.py": "65291cc348ac827f12b00466956b1c60407949f4e847268ea65bcb52915e1ba8",
+    "common.py": "a04f04668dc28a7e88f344e0ae05b607f0a03f55dc63fc2e0bebe758cad0aba8",
+    "train.py": "dc30985a6711c80ab88a78db59bf22dfb4536685a3532ccbc6ca4cf239f52b33",
+    "evaluate.py": "9e115f65bdc4aa5c92586a5b04c641cd9ba44b7f58dbc0caf7fed0bf675b6fce"
+  },
+  "selection_source": null,
+  "gpus": 2,
+  "training_seed": null,
+  "train_count": 2472,
+  "held_count": 1649,
+  "evaluation_protocol": "author_holdout",
+  "selection_metric": "val_final_accuracy",
+  "completed_epochs": 200,
+  "selected_epoch": 48,
+  "selected_sha256": "60abccea4c0ede063d3a579b07b82f9d4efa146156ecfca2542add8544427e43",
+  "best_validation_accuracy": 0.7616737484931946,
+  "elapsed_seconds": 72894.09683720022
+}

@@ -37,7 +37,7 @@ def main():
     rows, held = author_splits(args.manifest)
     training = make_dataset(rows, settings, args.variant)
     validation = make_dataset(held, settings, args.variant)
-    restored = settings['architecture_version'] in ('est_4490600_base', 'est_patch_gate')
+    restored = settings['architecture_version'] == 'est_4490600_base'
     if restored:
         names = ('final', 'satellite_aux') if args.variant == 'full' else ('final',)
         training = training.map(lambda x, y: (x, {name: y for name in names}))

@@ -1,0 +1,282 @@
+{
+  "reference": "/scratch/liuzeyu/heyinxi/CVDisaster/ME CVDisaster/est_experiment_1/.local-cache/global-reader-4775656/joint/evaluation",
+  "candidate": "/scratch/liuzeyu/heyinxi/CVDisaster/ME CVDisaster/est_experiment_1/.local-cache/global-reader-4775656/global/evaluation",
+  "reference_metrics": {
+    "accuracy": 0.7465130382049727,
+    "macro_f1": 0.7540184227053528,
+    "report": {
+      "0": {
+        "precision": 0.789279112754159,
+        "recall": 0.7299145299145299,
+        "f1-score": 0.758436944937833,
+        "support": 585
+      },
+      "1": {
+        "precision": 0.6450079239302694,
+        "recall": 0.6828859060402684,
+        "f1-score": 0.6634066829665851,
+        "support": 596
+      },
+      "2": {
+        "precision": 0.8322851153039832,
+        "recall": 0.8482905982905983,
+        "f1-score": 0.8402116402116403,
+        "support": 468
+      },
+      "accuracy": 0.7465130382049727,
+      "macro avg": {
+        "precision": 0.7555240506628037,
+        "recall": 0.7536970114151322,
+        "f1-score": 0.7540184227053528,
+        "support": 1649
+      },
+      "weighted avg": {
+        "precision": 0.7493404715499623,
+        "recall": 0.7465130382049727,
+        "f1-score": 0.7472983889968252,
+        "support": 1649
+      }
+    },
+    "confusion_matrix": [
+      [
+        427,
+        156,
+        2
+      ],
+      [
+        111,
+        407,
+        78
+      ],
+      [
+        3,
+        68,
+        397
+      ]
+    ],
+    "nll": 1.2184439627391068,
+    "satellite_aux": {
+      "accuracy": 0.6033959975742874,
+      "macro_f1": 0.6036049489163942,
+      "report": {
+        "0": {
+          "precision": 0.689119170984456,
+          "recall": 0.6820512820512821,
+          "f1-score": 0.6855670103092784,
+          "support": 585
+        },
+        "1": {
+          "precision": 0.5308641975308642,
+          "recall": 0.5050335570469798,
+          "f1-score": 0.5176268271711092,
+          "support": 596
+        },
+        "2": {
+          "precision": 0.5864811133200796,
+          "recall": 0.6303418803418803,
+          "f1-score": 0.607621009268795,
+          "support": 468
+        },
+        "accuracy": 0.6033959975742874,
+        "macro avg": {
+          "precision": 0.6021548272784666,
+          "recall": 0.6058089064800475,
+          "f1-score": 0.6036049489163942,
+          "support": 1649
+        },
+        "weighted avg": {
+          "precision": 0.6027913509933893,
+          "recall": 0.6033959975742874,
+          "f1-score": 0.6027464659567647,
+          "support": 1649
+        }
+      },
+      "confusion_matrix": [
+        [
+          399,
+          119,
+          67
+        ],
+        [
+          154,
+          301,
+          141
+        ],
+        [
+          26,
+          147,
+          295
+        ]
+      ],
+      "nll": 0.8672400241507686
+    }
+  },
+  "candidate_metrics": {
+    "accuracy": 0.7616737416616131,
+    "macro_f1": 0.7674975911977975,
+    "report": {
+      "0": {
+        "precision": 0.8163636363636364,
+        "recall": 0.7675213675213676,
+        "f1-score": 0.7911894273127754,
+        "support": 585
+      },
+      "1": {
+        "precision": 0.6646153846153846,
+        "recall": 0.7248322147651006,
+        "f1-score": 0.6934189406099518,
+        "support": 596
+      },
+      "2": {
+        "precision": 0.8351893095768375,
+        "recall": 0.8012820512820513,
+        "f1-score": 0.8178844056706653,
+        "support": 468
+      },
+      "accuracy": 0.7616737416616131,
+      "macro avg": {
+        "precision": 0.7720561101852862,
+        "recall": 0.7645452111895065,
+        "f1-score": 0.7674975911977975,
+        "support": 1649
+      },
+      "weighted avg": {
+        "precision": 0.7668599717316292,
+        "recall": 0.7616737416616131,
+        "f1-score": 0.7634283841330359,
+        "support": 1649
+      }
+    },
+    "confusion_matrix": [
+      [
+        449,
+        128,
+        8
+      ],
+      [
+        98,
+        432,
+        66
+      ],
+      [
+        3,
+        90,
+        375
+      ]
+    ],
+    "nll": 1.611666426645364,
+    "satellite_aux": {
+      "accuracy": 0.6179502728926622,
+      "macro_f1": 0.6192200879337192,
+      "report": {
+        "0": {
+          "precision": 0.6844741235392321,
+          "recall": 0.7008547008547008,
+          "f1-score": 0.6925675675675675,
+          "support": 585
+        },
+        "1": {
+          "precision": 0.5228658536585366,
+          "recall": 0.575503355704698,
+          "f1-score": 0.547923322683706,
+          "support": 596
+        },
+        "2": {
+          "precision": 0.6751269035532995,
+          "recall": 0.5683760683760684,
+          "f1-score": 0.6171693735498839,
+          "support": 468
+        },
+        "accuracy": 0.6179502728926622,
+        "macro avg": {
+          "precision": 0.627488960250356,
+          "recall": 0.614911374978489,
+          "f1-score": 0.6192200879337192,
+          "support": 1649
+        },
+        "weighted avg": {
+          "precision": 0.6234110381527488,
+          "recall": 0.6179502728926622,
+          "f1-score": 0.6188899903989457,
+          "support": 1649
+        }
+      },
+      "confusion_matrix": [
+        [
+          410,
+          137,
+          38
+        ],
+        [
+          163,
+          343,
+          90
+        ],
+        [
+          26,
+          176,
+          266
+        ]
+      ],
+      "nll": 0.9606113359996793
+    }
+  },
+  "classes": {
+    "Minor": {
+      "count": 585,
+      "corrected": 44,
+      "harmed": 22,
+      "reference_recall": 0.7299145299145299,
+      "candidate_recall": 0.7675213675213676
+    },
+    "Moderate": {
+      "count": 596,
+      "corrected": 66,
+      "harmed": 41,
+      "reference_recall": 0.6828859060402684,
+      "candidate_recall": 0.7248322147651006
+    },
+    "Severe": {
+      "count": 468,
+      "corrected": 11,
+      "harmed": 33,
+      "reference_recall": 0.8482905982905983,
+      "candidate_recall": 0.8012820512820513
+    }
+  },
+  "statistics": {
+    "gain_pp": 1.5160703456640388,
+    "ci95_pp": [
+      -0.5928951461825268,
+      3.6351978893017716
+    ],
+    "p_value": 0.17218278172182783,
+    "groups": 176,
+    "training_seeds": 1,
+    "count_per_seed": 1649,
+    "per_seed": [
+      {
+        "seed": -1,
+        "left_score": 0.7616737416616131,
+        "right_score": 0.7465130382049727,
+        "gain_pp": 1.5160703456640388,
+        "corrected_count": 121,
+        "harmed_count": 96,
+        "Nfixed": 121,
+        "Ncorrupted": 96,
+        "delta_N": 25,
+        "net_benefit_pp": 1.5160703456640388,
+        "exploratory_mcnemar_p": 0.10304600517656179
+      }
+    ],
+    "permutation_exhaustive": false,
+    "permutations": 10000,
+    "comparison_type": "paired_difference",
+    "macro_f1_gain": 0.013479168492444682,
+    "macro_f1_ci95": [
+      -0.00669665101837297,
+      0.03384840817125131
+    ]
+  },
+  "interpretation": "同一留出部分选择 epoch 并报告；区间未计入模型选择与多次方案选择的不确定性。"
+}

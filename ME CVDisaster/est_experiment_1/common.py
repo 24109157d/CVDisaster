@@ -72,14 +72,11 @@ def configuration(path=ROOT / 'config.json'):
         if value[key] != required:
             raise ValueError(f'原复现结构的配置不一致: {key}')
     architectures = {'est_concat_v1': ('gcvit_tiny', 'raw'),
-                     'est_4490600_base': ('convnext_tiny', 'builtin_imagenet'),
-                     'est_patch_gate': ('convnext_tiny', 'builtin_imagenet')}
+                     'est_4490600_base': ('convnext_tiny', 'builtin_imagenet')}
     if architectures[value['architecture_version']] != (value['backbone'], value['preprocessing']):
         raise ValueError('编码器与输入处理不一致')
     if value.get('fusion_reader', 'joint') not in ('global', 'joint', 'none'):
         raise ValueError('卫星读取方式无效')
-    if value['architecture_version'] == 'est_patch_gate' and value['patch_pooling'] not in ('gated', 'uniform'):
-        raise ValueError('切片汇总方式无效')
     return value
 
 
@@ -120,4 +117,4 @@ def require_compute_node():
 
 def model_fingerprints():
     return {name: sha256(ROOT / name) for name in
-            ('models.py', 'restored.py', 'patch_model.py', 'dataset.py', 'training.py', 'common.py', 'train.py', 'evaluate.py')}
+            ('models.py', 'restored.py', 'dataset.py', 'training.py', 'common.py', 'train.py', 'evaluate.py')}

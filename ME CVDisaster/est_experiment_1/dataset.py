@@ -42,9 +42,6 @@ def author_splits(directory):
 
 def make_dataset(rows, settings, variant, condition='paired', condition_seed=42):
     names = modalities(variant)
-    tiled = settings['architecture_version'] == 'est_patch_gate'
-    if tiled and variant != 'full':
-        raise ValueError('切片模型需要双视角数据')
     if condition not in ('paired', 'wrong', 'zero', 'noise', 'gaussian'):
         raise ValueError('卫星条件无效')
     if condition != 'paired' and 'satellite' not in names:
@@ -66,13 +63,7 @@ def make_dataset(rows, settings, variant, condition='paired', condition_seed=42)
                 image = tf.numpy_function(lambda item: generator(item, condition_seed, shape), [sample_id], tf.float32)
                 image.set_shape(shape)
             else:
-                image = tf.cast(tf.io.decode_png(tf.io.read_file(paths[name]), channels=3), tf.float32)
-            if name == 'satellite' and tiled:
-                from patch_model import satellite_views
-                image, patches = satellite_views(image, shape[:2])
-                result['satellite_patches'] = patches
-            else:
-                image = tf.image.resize(image, shape[:2])
+                image = tf.image.resize(tf.io.decode_png(tf.io.read_file(paths[name]), channels=3), shape[:2])
             result[name] = image
         return result, label
 

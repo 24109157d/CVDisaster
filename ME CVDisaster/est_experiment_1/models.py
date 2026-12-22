@@ -33,11 +33,6 @@ def encoder(settings, backbone, shape, name):
 
 
 def build_model(settings, variant='full'):
-    if settings['architecture_version'] == 'est_patch_gate':
-        if variant != 'full':
-            raise ValueError('切片模型需要街景与卫星输入')
-        from patch_model import build_model as patch_model
-        return patch_model(settings)
     if settings['architecture_version'] == 'est_4490600_base':
         from restored import build_model as restored_model
         return restored_model(settings, variant)
@@ -70,7 +65,7 @@ class WarmUpCosine(tf.keras.optimizers.schedules.LearningRateSchedule):
 
 
 def compile_model(model, settings, steps):
-    if settings['architecture_version'] in ('est_4490600_base', 'est_patch_gate'):
+    if settings['architecture_version'] == 'est_4490600_base':
         from restored import BaseLoss
         losses = {'final': BaseLoss()}
         weights = {'final': 1.}

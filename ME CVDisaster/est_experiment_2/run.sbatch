@@ -7,15 +7,15 @@
 #SBATCH --gres=gpu:2
 #SBATCH --mem=60000M
 #SBATCH --time=2-00:00:00
-#SBATCH --job-name=est2_vertical
-#SBATCH --output=/scratch/liuzeyu/heyinxi/logs/est2-vertical-%j.log
+#SBATCH --job-name=est2_panorama
+#SBATCH --output=/scratch/liuzeyu/heyinxi/logs/est2-panorama-%j.log
 #SBATCH --export=NIL
 set -euo pipefail
 export PATH=/usr/bin:/bin
 ROOT=/scratch/liuzeyu/heyinxi
 SOURCE=$(realpath "$1")
 MANIFEST="$ROOT/runs/est-experiment-1-4663308/manifest"
-RUN="$ROOT/runs/est2-vertical-$SLURM_JOB_ID"
+RUN="$ROOT/runs/est2-panorama-$SLURM_JOB_ID"
 ENV=/scratch/liuzeyu/anaconda3/envs/cvdisaster_est
 CUDA=/software/nvidia/cuda/11.6
 test -x "$CUDA/bin/ptxas"

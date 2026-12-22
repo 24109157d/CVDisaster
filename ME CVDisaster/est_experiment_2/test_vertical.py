@@ -1,7 +1,7 @@
 import numpy as np
 import tensorflow as tf
 
-from vertical import BASE, RowPooling, VerticalSampling, build_model, row_positions, settings
+from vertical import BASE, RowPooling, PanoramaZoom, build_model, settings
 from common import check_manifest_settings, load_manifest, read_json
 from dataset import author_splits, make_dataset
 from models import compile_model
@@ -24,16 +24,24 @@ def test_split():
 
 def test_sampling():
     config, (inputs, _) = real_inputs()
-    pos = row_positions(config)
-    assert pos.min() == 64 and pos.max() == 511 and np.all(np.diff(pos) > 0)
-    np.testing.assert_array_equal(np.histogram(pos + .5, bins=config['source_edges'])[0], [40, 144, 192, 136])
     original = inputs['ground']
-    sampled = VerticalSampling(config)(original)
-    assert sampled.shape == (3, 512, 1024, 3)
-    for column in (0, 511, 1023):
-        expected = np.interp(pos, np.arange(512), original[0, :, column, 0].numpy())
-        np.testing.assert_allclose(sampled[0, :, column, 0], expected, atol=3e-5)
-    np.testing.assert_array_equal(sampled[:, -1], original[:, -1])
+    sampled = PanoramaZoom(config)(original)
+    assert sampled.shape == (3, 512, 1216, 3)
+    core = sampled[:, 4:-4, 32:-32]
+    assert core.shape[1] / 448 == core.shape[2] / 1024 == config['zoom']
+    # 用独立的像素中心公式复核每一列，包含首尾跨接缝插值。
+    x = (np.arange(1152) + .5) / config['zoom'] - .5
+    for row in (0, 125, 251, 377, 503):
+        y = np.clip((row + .5) / config['zoom'] - .5, 0, 447) + 64
+        lower = int(y)
+        source = original[0, :, :, 0].numpy()
+        line = (1 - y % 1) * source[lower] + (y % 1) * source[min(511, lower + 1)]
+        expected = np.interp(x, np.arange(1024), line, period=1024)
+        np.testing.assert_allclose(core[0, row, :, 0], expected, atol=.05)
+    np.testing.assert_allclose(sampled[:, 4:-4, :32], core[:, :, -32:], atol=.05)
+    np.testing.assert_allclose(sampled[:, 4:-4, -32:], core[:, :, :32], atol=.05)
+    rotated = PanoramaZoom(config)(tf.roll(original, 256, axis=2))
+    np.testing.assert_allclose(rotated[:, 4:-4, 32:-32], tf.roll(core, 288, axis=2), atol=.05)
 
 
 def test_update_and_reload(tmp_path):
@@ -45,6 +53,7 @@ def test_update_and_reload(tmp_path):
     assert isinstance(pool, RowPooling) and pool.count_params() == 16
     probe = tf.keras.Model(model.inputs, [pool.input, pool.output, model.get_layer('satellite_center').output])
     tokens, pooled, crop = probe(inputs, training=False)
+    assert tokens.shape == (1, 576, 256)
     np.testing.assert_allclose(pooled, tf.reduce_mean(tokens, axis=1), atol=2e-5)
     np.testing.assert_array_equal(crop, inputs['satellite'][:, 160:352, 160:352])
     compile_model(model, config, 206)

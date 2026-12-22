@@ -1,6 +1,6 @@
 {
   "experiment": "est_experiment_2",
-  "source_edges": [64, 128, 256, 384, 512],
-  "output_edges": [0, 40, 184, 376, 512],
+  "top_crop": 64,
+  "zoom": 1.125,
   "center_size": 192
 }

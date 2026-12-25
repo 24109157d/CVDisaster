@@ -1,0 +1,127 @@
+{
+  "base": {
+    "geo": 70,
+    "paired": 237,
+    "joint": 47,
+    "gains": 0,
+    "losses": 0,
+    "geo_gain": 0,
+    "geo_loss": 0,
+    "by_class": [
+      31,
+      7,
+      9
+    ],
+    "fold_delta": [
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "ci_pp": [
+      0.0,
+      0.0
+    ]
+  },
+  "soft": {
+    "geo": 70,
+    "paired": 244,
+    "joint": 48,
+    "gains": 1,
+    "losses": 0,
+    "geo_gain": 0,
+    "geo_loss": 0,
+    "by_class": [
+      31,
+      7,
+      10
+    ],
+    "fold_delta": [
+      0,
+      1,
+      0,
+      0,
+      0
+    ],
+    "ci_pp": [
+      0.0,
+      0.855
+    ]
+  },
+  "hit": {
+    "geo": 70,
+    "paired": 242,
+    "joint": 48,
+    "gains": 1,
+    "losses": 0,
+    "geo_gain": 0,
+    "geo_loss": 0,
+    "by_class": [
+      31,
+      7,
+      10
+    ],
+    "fold_delta": [
+      0,
+      1,
+      0,
+      0,
+      0
+    ],
+    "ci_pp": [
+      0.0,
+      0.855
+    ]
+  },
+  "geo_query": {
+    "geo": 70,
+    "paired": 237,
+    "joint": 47,
+    "gains": 1,
+    "losses": 1,
+    "geo_gain": 1,
+    "geo_loss": 1,
+    "by_class": [
+      30,
+      7,
+      10
+    ],
+    "fold_delta": [
+      -1,
+      1,
+      0,
+      0,
+      0
+    ],
+    "ci_pp": [
+      -0.807,
+      0.733
+    ]
+  },
+  "est_query": {
+    "geo": 70,
+    "paired": 237,
+    "joint": 47,
+    "gains": 1,
+    "losses": 1,
+    "geo_gain": 1,
+    "geo_loss": 1,
+    "by_class": [
+      30,
+      7,
+      10
+    ],
+    "fold_delta": [
+      -1,
+      1,
+      0,
+      0,
+      0
+    ],
+    "ci_pp": [
+      -0.807,
+      0.733
+    ]
+  }
+}

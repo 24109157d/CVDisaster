@@ -1,0 +1,165 @@
+{
+  "n": 384,
+  "sequences": 97,
+  "classes": [
+    124,
+    143,
+    117
+  ],
+  "folds": [
+    77,
+    77,
+    77,
+    77,
+    76
+  ],
+  "geo": 70,
+  "converged": 384,
+  "variants": {
+    "est": {
+      "correct": 237,
+      "joint": 47,
+      "gains": 0,
+      "losses": 0,
+      "class_correct": [
+        78,
+        87,
+        72
+      ],
+      "fold_delta": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "paired_ci_pp": [
+        0.0,
+        0.0
+      ],
+      "joint_ci_pp": [
+        0.0,
+        0.0
+      ]
+    },
+    "aligned": {
+      "correct": 242,
+      "joint": 47,
+      "gains": 12,
+      "losses": 7,
+      "class_correct": [
+        78,
+        88,
+        76
+      ],
+      "fold_delta": [
+        3,
+        4,
+        0,
+        -2,
+        0
+      ],
+      "paired_ci_pp": [
+        -1.064,
+        3.858
+      ],
+      "joint_ci_pp": [
+        -0.761,
+        0.771
+      ]
+    },
+    "crop": {
+      "correct": 240,
+      "joint": 51,
+      "gains": 32,
+      "losses": 29,
+      "class_correct": [
+        79,
+        88,
+        73
+      ],
+      "fold_delta": [
+        6,
+        0,
+        0,
+        1,
+        -4
+      ],
+      "paired_ci_pp": [
+        -2.973,
+        4.611
+      ],
+      "joint_ci_pp": [
+        -0.528,
+        2.793
+      ]
+    },
+    "small": {
+      "correct": 231,
+      "joint": 47,
+      "gains": 27,
+      "losses": 33,
+      "class_correct": [
+        79,
+        81,
+        71
+      ],
+      "fold_delta": [
+        3,
+        -5,
+        1,
+        -2,
+        -3
+      ],
+      "paired_ci_pp": [
+        -5.398,
+        2.077
+      ],
+      "joint_ci_pp": [
+        -1.466,
+        1.475
+      ]
+    }
+  },
+  "changes": {
+    "aligned": {
+      "reference": "est",
+      "paired": 5,
+      "joint": 0,
+      "paired_ci_pp": [
+        -1.064,
+        3.858
+      ],
+      "joint_ci_pp": [
+        -0.761,
+        0.771
+      ]
+    },
+    "crop": {
+      "reference": "aligned",
+      "paired": -2,
+      "joint": 4,
+      "paired_ci_pp": [
+        -3.736,
+        2.655
+      ],
+      "joint_ci_pp": [
+        -0.524,
+        2.787
+      ]
+    },
+    "small": {
+      "reference": "crop",
+      "paired": -9,
+      "joint": -4,
+      "paired_ci_pp": [
+        -5.0,
+        0.0
+      ],
+      "joint_ci_pp": [
+        -2.206,
+        -0.237
+      ]
+    }
+  }
+}
